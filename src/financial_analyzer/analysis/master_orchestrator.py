@@ -420,8 +420,10 @@ class MasterOrchestrator:
             if not self.analysis_csv_path:
                 logger.info("No analysis CSV path provided – using empty decisions placeholder")
         
-        drift_detected = preanalysis_result.get('drift_check', {}).get('drift_detected', False)
-        drift_reason = preanalysis_result.get('drift_check', {}).get('reason', None)
+        # drift_check may be None (check disabled) or a "not checked" dict.
+        drift_check = preanalysis_result.get('drift_check') or {}
+        drift_detected = bool(drift_check.get('drift_detected', False))
+        drift_reason = drift_check.get('reason')
         
         logger.info(
             f"Pre-analysis complete: drift={drift_detected}, "

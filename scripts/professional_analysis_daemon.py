@@ -101,7 +101,7 @@ def run_professional_analysis(
     from financial_analyzer.daily import (
         review_positions, count_decisions, merge_fused_score,
         target_position_count, rank_candidates, buy_budget,
-        plan_buy_orders, submit_planned_orders,
+        plan_buy_orders, submit_planned_orders, close_order_for_position,
     )
     from financial_analyzer.portfolio.signal_allocation import allocate, score_to_signal
     from financedatabase import Equities
@@ -458,9 +458,12 @@ Configuration :
             )
             
             # Extraire drift flag
-            if 'drift_check' in preanalysis_result:
-                drift_flag = preanalysis_result['drift_check'].get('drift_detected', False)
+            drift_check = preanalysis_result.get('drift_check') or {}
+            if drift_check.get('checked', bool(drift_check)):
+                drift_flag = bool(drift_check.get('drift_detected', False))
                 print(f"     ✅ Drift détecté: {drift_flag}")
+            else:
+                print(f"     ⚠️ Drift NON vérifié: {drift_check.get('reason', 'drift check désactivé')}")
             
             if 'recommendations' in preanalysis_result:
                 print(f"     ✅ Recommandations: {len(preanalysis_result['recommendations'])}")
@@ -846,11 +849,13 @@ Configuration :
             print(f"\n  🔴 EXÉCUTION ORDRES SELL ({len(sell_positions)} positions)...")
             for sym in sell_positions:
                 try:
-                    qty = float(adapter.api.get_position(sym).qty)
+                    # Long -> SELL qty ; short -> BUY |qty| (couverture).
+                    close_side, close_qty = close_order_for_position(adapter.api.get_position(sym).qty)
                     order = gateway.submit(
-                        symbol=sym, qty=qty, side='sell', order_type='market', dry_run=dry_run,
+                        symbol=sym, qty=close_qty, side=close_side, order_type='market', dry_run=dry_run,
                     )
-                    print(f"    ✅ SELL {sym}: {qty} shares (ordre {order.get('order_id', order.get('status', 'N/A'))})")
+                    label = 'BUY (couverture short)' if close_side == 'buy' else 'SELL'
+                    print(f"    ✅ {label} {sym}: {close_qty} shares (ordre {order.get('order_id', order.get('status', 'N/A'))})")
                     print(f"       Raison: {', '.join(portfolio_decisions[sym]['reasons'])}")
                 except Exception as e:
                     print(f"    ❌ SELL {sym} échoué: {e}")

@@ -7,10 +7,11 @@ vivent ici sous forme de fonctions pures (sans I/O broker) pour être testées :
 - ``position_review`` : décision SELL / HOLD / BUY_MORE sur les positions détenues.
 - ``scoring``         : fusion du score professionnel et du signal multi-sources.
 - ``allocation``      : nombre de positions visé, sélection des candidats, budget.
-- ``orders``          : plan d'ordres d'achat et exécution via ``OrderGateway``.
+- ``orders``          : ordres de clôture (long/short), plan d'achats, exécution via ``OrderGateway``.
 """
 
 from financial_analyzer.daily.position_review import (
+    is_short,
     review_position,
     review_positions,
     count_decisions,
@@ -23,11 +24,13 @@ from financial_analyzer.daily.allocation import (
 )
 from financial_analyzer.daily.orders import (
     PlannedOrder,
+    close_order_for_position,
     plan_buy_orders,
     submit_planned_orders,
 )
 
 __all__ = [
+    "is_short",
     "review_position",
     "review_positions",
     "count_decisions",
@@ -36,6 +39,7 @@ __all__ = [
     "rank_candidates",
     "buy_budget",
     "PlannedOrder",
+    "close_order_for_position",
     "plan_buy_orders",
     "submit_planned_orders",
 ]
