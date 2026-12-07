@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import Dict, Iterable, List, Mapping, Tuple
 
+import numpy as np
 import pandas as pd
-
-from financial_analyzer.daily.position_review import BUY_MORE
 
 BASE_TARGET = {"low": 40, "medium": 30, "medium-high": 25, "high": 20}
 MIN_POSITIONS = 15
@@ -60,30 +59,65 @@ def target_position_count(
     return max(MIN_POSITIONS, min(MAX_POSITIONS, raw)), factors
 
 
+#: Univers de validation : les N actions les plus liquides (volume en dollars).
+LIQUID_UNIVERSE_SIZE = 500
+MIN_PRICE = 5.0
+
+
+def liquid_symbols(
+    bars_by_symbol: Mapping[str, pd.DataFrame],
+    size: int = LIQUID_UNIVERSE_SIZE,
+    min_price: float = MIN_PRICE,
+    window: int = 60,
+) -> List[str]:
+    """Les ``size`` symboles les plus liquides (médiane ``window`` j du volume
+    en dollars), au dernier prix >= ``min_price``.
+
+    C'est l'univers sur lequel le momentum 12-1 a été validé : le restreindre
+    évite d'appliquer le signal à des titres illiquides où il n'a pas été testé.
+    """
+    dv = {}
+    for sym, df in bars_by_symbol.items():
+        if df is None or df.empty or "close" not in df or "volume" not in df:
+            continue
+        tail = df.tail(window)
+        last = float(tail["close"].iloc[-1])
+        if not np.isfinite(last) or last < min_price:
+            continue
+        med = float((tail["close"] * tail["volume"]).median())
+        if np.isfinite(med) and med > 0:
+            dv[sym] = med
+    return sorted(dv, key=dv.get, reverse=True)[:size]
+
+
+def select_target(signals_df: pd.DataFrame, n: int) -> List[str]:
+    """Sélection cible : les ``n`` meilleurs ``composite_score`` (ordre décroissant)."""
+    if n <= 0 or signals_df.empty:
+        return []
+    ranked = signals_df.drop_duplicates("symbol").nlargest(n, "composite_score")
+    return ranked["symbol"].tolist()
+
+
 def rank_candidates(
     signals_df: pd.DataFrame,
     top_symbols: Iterable[str],
     decisions: Mapping[str, Dict],
     n: int,
 ) -> List[str]:
-    """Meilleurs ``n`` candidats à l'achat.
+    """Meilleurs ``n`` candidats à l'achat parmi ``top_symbols``.
 
-    Exclut les positions déjà détenues, sauf celles en BUY_MORE. Classement par
-    0.7 * composite_score + 0.3 * confidence.
+    Exclut les positions déjà détenues. Classement par ``composite_score`` seul :
+    la stratégie validée trie sur le momentum ; la « confiance » du score
+    professionnel n'a pas été validée et n'intervient plus.
     """
     if n <= 0 or signals_df.empty:
         return []
     by_symbol = signals_df.drop_duplicates("symbol").set_index("symbol")
-    scored = []
-    for sym in top_symbols:
-        held = sym in decisions
-        if held and decisions[sym]["decision"] != BUY_MORE:
-            continue
-        if sym not in by_symbol.index:
-            continue
-        row = by_symbol.loc[sym]
-        combined = 0.7 * float(row["composite_score"]) + 0.3 * float(row["confidence"])
-        scored.append((sym, combined))
+    scored = [
+        (sym, float(by_symbol.at[sym, "composite_score"]))
+        for sym in top_symbols
+        if sym not in decisions and sym in by_symbol.index
+    ]
     scored.sort(key=lambda x: x[1], reverse=True)
     return [s for s, _ in scored[:n]]
 

@@ -48,18 +48,21 @@ def test_weighting_engine_basic():
 
 def test_signal_fusion_engine_reweighting():
     history = generate_history()
-    sfe = SignalFusionEngine(weighting_history=history)
+    defaults = {"momentum_12_1": 0.5, "technical": 0.3, "sentiment": 0.2}
+    sfe = SignalFusionEngine(source_weights=dict(defaults), weighting_history=history)
     weights = sfe.source_weights
     assert abs(sum(weights.values()) - 1.0) < 1e-9
     # Vérifier qu'au moins un poids diffère des defaults (évidence-based)
-    defaults = SignalFusionEngine.DEFAULT_WEIGHTS
     changed = any(abs(weights[k] - defaults[k]/sum(defaults.values())) > 0.05 for k in defaults)
     assert changed
 
 
 def test_dynamic_update_weights():
     history = generate_history()
-    sfe = SignalFusionEngine(weighting_history=history)
+    sfe = SignalFusionEngine(
+        source_weights={"momentum_12_1": 0.5, "technical": 0.3, "sentiment": 0.2},
+        weighting_history=history,
+    )
     # Simuler nouvelle histoire où le sentiment devient meilleur
     new_history = history.copy()
     new_history['sentiment'] = np.random.normal(0.0030, 0.006, len(history))

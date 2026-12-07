@@ -37,10 +37,17 @@ def engine(monkeypatch):
     return eng
 
 
-def test_default_weights_contain_no_placeholder():
+def test_default_weights_are_validated_sources_only():
+    """Seul le momentum 12-1 est validé (docs/research/VALIDATION_2026-12.md)."""
     eng = SignalFusionEngine()
-    assert set(eng.source_weights) == {"momentum_12_1", "technical", "sentiment"}
-    assert sum(eng.source_weights.values()) == pytest.approx(1.0)
+    assert eng.source_weights == {"momentum_12_1": 1.0}
+
+
+def test_unweighted_sources_never_vote(engine):
+    bars = _bars(300, 0.001)
+    assert engine._get_technical_signal("X", bars) is None
+    sig = engine.generate_signal("X", bars, use_cache=False)
+    assert {c.source for c in sig.components} == {"momentum_12_1"}
 
 
 def test_placeholder_weights_are_dropped_even_if_requested():
@@ -93,9 +100,10 @@ def test_fused_score_follows_momentum(engine):
     assert not any(f"{s}_score" in df.columns for s in SignalFusionEngine.PLACEHOLDER_SOURCES)
 
 
-def test_technical_source_works_on_lowercase_alpaca_bars(engine):
-    """Regression: bars Alpaca (minuscules) -> la source technique vote."""
-    sig = engine._get_technical_signal("X", _bars(300, 0.001))
+def test_technical_source_works_on_lowercase_alpaca_bars():
+    """Regression: bars Alpaca (minuscules) -> la source technique (opt-in) vote."""
+    eng = SignalFusionEngine(source_weights={"momentum_12_1": 0.5, "technical": 0.5})
+    sig = eng._get_technical_signal("X", _bars(300, 0.001))
     assert sig is not None
     assert 0.0 <= sig.score <= 1.0
     # Le MACD rapporté au prix ne doit pas saturer sur une tendance douce
@@ -114,14 +122,16 @@ class _RealSentiment:
         return {s: 0.6 for s in symbols}
 
 
-def test_sentiment_abstains_without_data(engine, monkeypatch):
-    monkeypatch.setattr(engine, "_init_sentiment_pipeline", lambda: _NoDataSentiment())
-    assert engine._get_sentiment_signal("X") is None
+def test_sentiment_abstains_without_data(monkeypatch):
+    eng = SignalFusionEngine(source_weights={"momentum_12_1": 0.5, "sentiment": 0.5})
+    monkeypatch.setattr(eng, "_init_sentiment_pipeline", lambda: _NoDataSentiment())
+    assert eng._get_sentiment_signal("X") is None
 
 
-def test_sentiment_votes_with_real_data(engine, monkeypatch):
-    monkeypatch.setattr(engine, "_init_sentiment_pipeline", lambda: _RealSentiment())
-    sig = engine._get_sentiment_signal("X")
+def test_sentiment_votes_with_real_data(monkeypatch):
+    eng = SignalFusionEngine(source_weights={"momentum_12_1": 0.5, "sentiment": 0.5})
+    monkeypatch.setattr(eng, "_init_sentiment_pipeline", lambda: _RealSentiment())
+    sig = eng._get_sentiment_signal("X")
     assert sig.score == pytest.approx(0.8)  # (0.6 + 1) / 2
 
 

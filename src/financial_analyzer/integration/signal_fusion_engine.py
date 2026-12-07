@@ -91,12 +91,13 @@ class SignalFusionEngine:
         fallback_mode: Si True, continue même si certains modules échouent
     """
     
-    # Sources réelles uniquement. `momentum_12_1` est le seul facteur validé
-    # OOS (données Alpaca, net de coûts) : il porte le poids principal.
+    # Seules les sources VALIDÉES votent par défaut (docs/research/VALIDATION_2026-12.md) :
+    # - momentum_12_1 : IC +0,0185, t Newey-West +4,39 (2017-2026, 500 titres PIT).
+    # - technical : IC NÉGATIF (-0,0093, t -3,05) et dégrade le momentum -> 0.
+    # - sentiment : non testable faute d'historique de news -> 0 tant que non validé.
+    # Une source n'est calculée que si son poids est > 0 (opt-in explicite).
     DEFAULT_WEIGHTS = {
-        'momentum_12_1': 0.50,
-        'technical': 0.30,
-        'sentiment': 0.20,
+        'momentum_12_1': 1.0,
     }
 
     # Sources sans implémentation réelle (constantes / proxy déguisé). Elles
@@ -306,6 +307,8 @@ class SignalFusionEngine:
         Returns:
             SignalComponent ou None si échec
         """
+        if self.source_weights.get('technical', 0) <= 0:
+            return None
         engine_available = self._init_technical_engine()
         if engine_available is None:
             return None
@@ -436,6 +439,8 @@ class SignalFusionEngine:
         Returns:
             SignalComponent ou None si échec
         """
+        if self.source_weights.get('sentiment', 0) <= 0:
+            return None
         pipeline = self._init_sentiment_pipeline()
         if pipeline is None:
             return None

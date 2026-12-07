@@ -1,33 +1,32 @@
-"""Revue des positions détenues : SELL / HOLD / BUY_MORE.
+"""Revue des positions détenues : règle de **rotation** (validée), SELL / HOLD.
 
-Règles reprises à l'identique du daemon (étape 0), rendues testables :
+Les anciennes règles stop-loss / SMA (SELL si perte < -8 %, ou perte et prix
+sous SMA20/SMA50 ; BUY_MORE si gain et tendance) ont été **retirées** après
+validation sur données réelles (``scripts/research/validate_trading_rules.py``,
+hypothèse H4, voir ``docs/research/VALIDATION_2026-12.md``) : sur 2017-2026,
+univers point-in-time des 500 actions US les plus liquides, elles coûtaient
+-10,9 %/an (t de Newey-West -2,25) sans réduire le drawdown maximal.
 
-- SELL si perte latente < -8 % (stop loss) ;
-- SELL si perte < -5 % et prix < SMA20 ;
-- SELL si perte < -3 % et prix < SMA50 ;
-- BUY_MORE si gain > 5 %, SMA20 > SMA50 et prix > SMA20 ;
-- HOLD sinon, ou si l'historique est insuffisant (< 20 barres) ou en erreur.
+La règle retenue est celle de la stratégie testée : à chaque rééquilibrage, on
+garde les positions qui sont dans la sélection cible (meilleurs scores momentum
+12-1) et on vend celles qui en sont sorties.
 
-Positions courtes (qty < 0) : ``unrealized_plpc`` d'Alpaca est déjà orienté
-(positif quand le prix baisse), donc le stop loss s'applique tel quel. Les
-règles de tendance sont en miroir (prix > SMA = défavorable). SELL signifie
-« clôturer » : l'ordre correspondant est un BUY de couverture (voir
-``orders.close_order_for_position``). Un short n'est jamais en BUY_MORE : le
-daemon n'ouvre que des positions longues, renforcer un short serait une vente.
+- Position courte : toujours clôturée (le daemon est long-only ; les shorts du
+  compte sont des reliquats). La clôture est un BUY (``orders.close_order_for_position``).
+- Position non évaluée aujourd'hui (absente des scores : données manquantes,
+  hors univers) : HOLD, on ne vend pas à l'aveugle.
+- Position évaluée et dans la cible : HOLD.
+- Position évaluée et hors de la cible : SELL (rotation).
 """
 
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, Optional
-
-import pandas as pd
+from typing import Collection, Dict, List, Mapping
 
 SELL = "SELL"
 HOLD = "HOLD"
+#: Conservé pour compatibilité des compteurs ; plus jamais produit.
 BUY_MORE = "BUY_MORE"
-
-MIN_BARS = 20
-STOP_LOSS = -0.08
 
 
 def is_short(position: Mapping) -> bool:
@@ -41,65 +40,34 @@ def is_short(position: Mapping) -> bool:
         return False
 
 
-def review_position(position: Mapping, bars: Optional[pd.DataFrame]) -> Dict:
-    """Décision pour une position Alpaca (dict ``get_positions``) et ses barres."""
-    try:
-        short = is_short(position)
-        side = "short" if short else "long"
-        plpc = float(position.get("unrealized_plpc", 0) or 0)
-        market_value = float(position.get("market_value", 0) or 0)
-        if bars is None or len(bars) < MIN_BARS:
-            return {"decision": HOLD, "reasons": ["Pas assez de données"], "side": side}
-
-        closes = bars["close"].to_numpy(dtype=float)
-        price = float(closes[-1])
-        sma_20 = float(closes[-20:].mean())
-        sma_50 = float(closes[-50:].mean()) if len(closes) >= 50 else sma_20
-
-        if plpc < STOP_LOSS:
-            decision, reason = SELL, f"Stop loss {plpc:.1%}" + (" (short)" if short else "")
-        elif short:
-            if plpc < -0.05 and price > sma_20:
-                decision, reason = SELL, f"Perte {plpc:.1%} + tendance haussière contre le short (prix > SMA20)"
-            elif plpc < -0.03 and price > sma_50:
-                decision, reason = SELL, f"Perte {plpc:.1%} + fort signal haussier contre le short (prix > SMA50)"
-            elif abs(plpc) < 0.05:
-                decision, reason = HOLD, "Position stable (short)"
-            else:
-                decision, reason = HOLD, f"P&L {plpc:+.1%} (short)"
-        elif plpc < -0.05 and price < sma_20:
-            decision, reason = SELL, f"Perte {plpc:.1%} + tendance baissière (prix < SMA20)"
-        elif plpc < -0.03 and price < sma_50:
-            decision, reason = SELL, f"Perte {plpc:.1%} + fort signal baissier (prix < SMA50)"
-        elif plpc > 0.05 and sma_20 > sma_50 and price > sma_20:
-            decision, reason = BUY_MORE, f"Gain {plpc:.1%} + tendance haussière"
-        elif abs(plpc) < 0.05:
-            decision, reason = HOLD, "Position stable"
-        else:
-            decision, reason = HOLD, f"P&L {plpc:+.1%}"
-
-        return {
-            "decision": decision,
-            "reasons": [reason],
-            "side": side,
-            "unrealized_plpc": plpc,
-            "market_value": market_value,
-            "current_price": price,
-            "sma_20": sma_20,
-            "sma_50": sma_50,
-        }
-    except Exception as e:  # une position illisible ne doit jamais être vendue
-        return {"decision": HOLD, "reasons": [f"Erreur: {e}"]}
+def review_position(
+    position: Mapping,
+    target_symbols: Collection[str],
+    scored_symbols: Collection[str],
+) -> Dict:
+    """Décision de rotation pour une position Alpaca (dict ``get_positions``)."""
+    sym = position.get("symbol")
+    short = is_short(position)
+    side = "short" if short else "long"
+    if short:
+        return {"decision": SELL, "side": side,
+                "reasons": ["Short hérité : le daemon est long-only, clôture"]}
+    if sym not in scored_symbols:
+        return {"decision": HOLD, "side": side,
+                "reasons": ["Non évalué aujourd'hui (pas de score) : conservé"]}
+    if sym in target_symbols:
+        return {"decision": HOLD, "side": side, "reasons": ["Dans la sélection cible"]}
+    return {"decision": SELL, "side": side, "reasons": ["Sorti de la sélection cible (rotation)"]}
 
 
 def review_positions(
-    positions: List[Mapping], bars_by_symbol: Mapping[str, pd.DataFrame]
+    positions: List[Mapping],
+    target_symbols: Collection[str],
+    scored_symbols: Collection[str],
 ) -> Dict[str, Dict]:
     """Décision pour chaque position : ``{symbol: review_position(...)}``."""
-    return {
-        p["symbol"]: review_position(p, bars_by_symbol.get(p["symbol"]))
-        for p in positions
-    }
+    target, scored = set(target_symbols), set(scored_symbols)
+    return {p["symbol"]: review_position(p, target, scored) for p in positions}
 
 
 def count_decisions(decisions: Mapping[str, Dict]) -> Dict[str, int]:

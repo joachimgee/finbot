@@ -204,13 +204,29 @@ bonnes corrections vivent sur un pipeline orphelin.
 
 ### P1 — Rendre l'edge tradeable & fiabiliser la décision
 
-- [x] **Câbler `momentum_12_1` validé comme source du chemin réel** : source
-  principale du `SignalFusionEngine` (poids 0.5), historique du daemon porté à
-  420 jours calendaires (252 séances requises).
-- [ ] **Valider OOS la source `technical`** (RSI/MACD/Bollinger) : elle vote
-  désormais mais n'a jamais passé le portail de validation.
-- [ ] **Sweep de période de rebalancement** (`rebalance_every` = 5/10/21) sur les 7
-  facteurs significatifs → retenir la config *tradeable* (Sharpe net > 0). Documenter.
+Étude complète : [`docs/research/VALIDATION_2026-12.md`](research/VALIDATION_2026-12.md)
+(univers point-in-time top 500 avec délistés, 2017-2026, t de Newey-West,
+critères pré-enregistrés).
+
+- [x] **Câbler `momentum_12_1` validé comme source du chemin réel** : seule
+  source votante par défaut (IC t = 4,4, stable sur les deux sous-périodes),
+  historique du daemon porté à 420 jours calendaires.
+- [x] **Valider OOS la source `technical`** : IC t = **-3,05** (prédit à
+  l'envers), donc poids 0. Le sentiment n'a pas pu être testé (pas
+  d'historique), donc poids 0.
+- [x] **Sweep de période de rebalancement** (1/5/10/21 j) : le quotidien est
+  le pire une fois les coûts déduits ; l'hebdomadaire a le meilleur Sharpe net,
+  d'où un workflow le lundi.
+- [x] **Black-Litterman vs équipondération** : pas de différence (t = -0,13).
+  On reste en équipondération par défaut.
+- [x] **Stop-loss / SMA** : -10,9 %/an (t = -2,25), sans réduire le drawdown.
+  Les règles sont remplacées par la rotation (on vend ce qui sort de la cible).
+- [ ] **Taille du portefeuille** : avec 30 lignes, volatilité 42 % et drawdown
+  -58 % ; avec environ 100 lignes, 29,5 % et -40 %. La règle actuelle (15 à 60
+  lignes) n'est pas validée et reste à tester (pré-enregistrer).
+- [ ] **Edge long-only non démontré** : le quintile momentum fait +5,8 %/an
+  contre l'équipondération de l'univers, mais avec t = 1,2. Il faudrait une
+  jambe short ou un horizon plus long pour conclure.
 - [ ] **Investiguer l'anomalie du combinateur** (IC négatif / Sharpe net positif) :
   bug de construction du portefeuille combiné ? surapprentissage ? sign-flip ?
   Ne pas déployer le combinateur avant résolution.

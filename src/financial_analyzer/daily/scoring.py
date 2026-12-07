@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Dict, Iterable, Mapping
 
 #: Part du signal fusionné (SignalFusionEngine) dans le score composite final.
-FUSED_SHARE = 0.7
+#: 1.0 : seul le signal fusionné (momentum 12-1, validé) décide. Le « score
+#: professionnel » (~300 facteurs) n'a pas été validé ; il reste calculé et
+#: exporté pour information mais ne pèse plus (voir docs/research/VALIDATION_2026-12.md).
+FUSED_SHARE = 1.0
 
 
 def merge_fused_score(

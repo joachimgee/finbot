@@ -6,7 +6,9 @@ import pytest
 from financial_analyzer.daily import (
     buy_budget,
     count_decisions,
+    liquid_symbols,
     max_position_value,
+    select_target,
     merge_fused_score,
     plan_buy_orders,
     rank_candidates,
@@ -22,55 +24,43 @@ def _bars(closes):
     return pd.DataFrame({"close": np.asarray(closes, dtype=float)})
 
 
-# --- position_review ---------------------------------------------------------
+# --- position_review (rotation) ----------------------------------------------
 
-def test_stop_loss_sells_regardless_of_trend():
-    d = review_position({"unrealized_plpc": -0.09, "market_value": 100}, _bars(np.linspace(90, 110, 60)))
-    assert d["decision"] == "SELL"
-
-
-def test_loss_below_sma20_sells():
-    closes = np.r_[np.full(40, 100.0), np.linspace(100, 90, 20)]
-    d = review_position({"unrealized_plpc": -0.06}, _bars(closes))
-    assert d["decision"] == "SELL"
+def test_rotation_keeps_target_sells_the_rest():
+    positions = [{"symbol": "IN", "qty": 10}, {"symbol": "OUT", "qty": 5}]
+    d = review_positions(positions, target_symbols=["IN"], scored_symbols=["IN", "OUT"])
+    assert d["IN"]["decision"] == "HOLD"
+    assert d["OUT"]["decision"] == "SELL"
+    assert count_decisions(d) == {"SELL": 1, "HOLD": 1, "BUY_MORE": 0}
 
 
-def test_gain_in_uptrend_buys_more():
-    d = review_position({"unrealized_plpc": 0.08}, _bars(np.linspace(80, 120, 60)))
-    assert d["decision"] == "BUY_MORE"
-
-
-def test_stable_position_holds():
-    d = review_position({"unrealized_plpc": 0.01}, _bars(np.full(60, 100.0)))
+def test_unscored_position_is_held_not_sold_blind():
+    d = review_position({"symbol": "X", "qty": 3}, target_symbols=[], scored_symbols=[])
     assert d["decision"] == "HOLD"
 
 
-def test_insufficient_or_broken_data_holds_never_sells():
-    assert review_position({"unrealized_plpc": -0.5}, None)["decision"] == "HOLD"
-    assert review_position({"unrealized_plpc": -0.5}, _bars([1, 2, 3]))["decision"] == "HOLD"
-    assert review_position({"unrealized_plpc": "garbage"}, _bars(np.ones(60)))["decision"] == "HOLD"
-
-
-def test_review_positions_and_counts():
-    positions = [
-        {"symbol": "A", "unrealized_plpc": -0.2},
-        {"symbol": "B", "unrealized_plpc": 0.0},
-    ]
-    bars = {"A": _bars(np.ones(60)), "B": _bars(np.ones(60))}
-    decisions = review_positions(positions, bars)
-    assert decisions["A"]["decision"] == "SELL"
-    assert count_decisions(decisions) == {"SELL": 1, "HOLD": 1, "BUY_MORE": 0}
+def test_no_stop_loss_anymore():
+    """H4 : les stops ont été retirés -> une grosse perte ne déclenche rien seule."""
+    d = review_position({"symbol": "X", "qty": 3, "unrealized_plpc": -0.5},
+                        target_symbols=["X"], scored_symbols=["X"])
+    assert d["decision"] == "HOLD"
 
 
 # --- scoring -----------------------------------------------------------------
 
-def test_merge_fused_score_blends_70_30_and_copies_sources():
+def test_merge_fused_score_default_uses_fused_only_and_copies_sources():
     row = pd.Series({"composite_score": 0.8, "confidence": 0.7,
                      "momentum_12_1_score": 0.9, "momentum_12_1_confidence": 0.7})
     out = merge_fused_score({"composite_score": 0.4}, row, ["momentum_12_1", "technical"])
-    assert out["composite_score"] == pytest.approx(0.7 * 0.8 + 0.3 * 0.4)
+    assert out["composite_score"] == pytest.approx(0.8)  # score pro non validé : poids 0
     assert out["momentum_12_1_score"] == 0.9
     assert "technical_score" not in out
+
+
+def test_merge_fused_score_explicit_blend():
+    row = pd.Series({"composite_score": 0.8, "confidence": 0.7})
+    out = merge_fused_score({"composite_score": 0.4}, row, [], fused_share=0.7)
+    assert out["composite_score"] == pytest.approx(0.7 * 0.8 + 0.3 * 0.4)
 
 
 # --- allocation --------------------------------------------------------------
@@ -83,16 +73,31 @@ def test_target_position_count_bounds_and_factors():
     assert target_position_count(10, 1e6, 0.9, "low")[0] == 60
 
 
-def test_rank_candidates_excludes_held_except_buy_more():
+def test_rank_candidates_excludes_held_and_ignores_confidence():
     df = pd.DataFrame({
         "symbol": ["A", "B", "C", "D"],
         "composite_score": [0.9, 0.8, 0.7, 0.6],
-        "confidence": [0.5, 0.5, 0.5, 0.5],
+        "confidence": [0.1, 0.1, 0.1, 0.99],  # la confiance (non validée) ne compte plus
     })
-    decisions = {"A": {"decision": "HOLD"}, "B": {"decision": "BUY_MORE"}}
+    decisions = {"A": {"decision": "HOLD"}}
     assert rank_candidates(df, ["A", "B", "C", "D"], decisions, 2) == ["B", "C"]
     assert rank_candidates(df, ["A"], decisions, 5) == []
     assert rank_candidates(df, ["C"], {}, 0) == []
+
+
+def test_select_target_top_n_by_score():
+    df = pd.DataFrame({"symbol": ["A", "B", "C"], "composite_score": [0.2, 0.9, 0.5]})
+    assert select_target(df, 2) == ["B", "C"]
+    assert select_target(df, 0) == []
+
+
+def test_liquid_symbols_ranks_by_dollar_volume_and_filters_price():
+    def bars(price, vol):
+        return pd.DataFrame({"close": np.full(70, price), "volume": np.full(70, vol)})
+    universe = {"BIG": bars(100, 1e6), "MID": bars(50, 1e6), "PENNY": bars(2, 1e9),
+                "SMALL": bars(10, 1e3)}
+    assert liquid_symbols(universe, size=2) == ["BIG", "MID"]
+    assert "PENNY" not in liquid_symbols(universe, size=10)
 
 
 def test_buy_budget_uses_cash_not_equity():

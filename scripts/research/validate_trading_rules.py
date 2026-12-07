@@ -305,6 +305,40 @@ def make_stop_hook(close):
     return hook
 
 
+# --------------------------------------------------------------------------- H2 / H4
+
+def _run_h2_h4(report, sel, universe, rets, dates, bench, close, args):
+    # ---- H2 : Black-Litterman vs équipondération (top N, mensuel)
+    print("H2 : Black-Litterman…", flush=True)
+    h2 = {}
+    h2_series = {}
+    for method in ("equal", "black_litterman"):
+        res = run_portfolio(top_n_weights(sel, universe, args.n_positions, method, close),
+                            rets, dates, 21, args.cost_bps)
+        h2_series[method] = res["ret"]
+        h2[method] = {**by_period(res["ret"], bench), "avg_turnover": float(res["turnover"].mean())}
+        print(f"  {method}: Sharpe {h2[method]['full']['sharpe']:.2f}", flush=True)
+    d = (h2_series["black_litterman"] - h2_series["equal"]).dropna()
+    h2["paired"] = {"diff_ann": float(d.mean() * ANN), "paired_t": nw_tstat(d)}
+    report["H2_black_litterman"] = h2
+
+    # ---- H4 : règles stop-loss / SMA
+    print("H4 : stops…", flush=True)
+    h4 = {}
+    base = run_portfolio(top_n_weights(sel, universe, args.n_positions, "equal"),
+                         rets, dates, 21, args.cost_bps)
+    stop = run_portfolio(top_n_weights(sel, universe, args.n_positions, "equal"),
+                         rets, dates, 21, args.cost_bps, daily_hook=make_stop_hook(close))
+    h4["no_rules"] = {**by_period(base["ret"], bench), "avg_turnover": float(base["turnover"].mean())}
+    h4["with_rules"] = {**by_period(stop["ret"], bench), "avg_turnover": float(stop["turnover"].mean())}
+    d = (stop["ret"] - base["ret"]).dropna()
+    h4["paired"] = {"diff_ann": float(d.mean() * ANN), "paired_t": nw_tstat(d)}
+    print(f"  sans règles Sharpe {h4['no_rules']['full']['sharpe']:.2f} DD {h4['no_rules']['full']['max_dd']:.1%} | "
+          f"avec règles Sharpe {h4['with_rules']['full']['sharpe']:.2f} DD {h4['with_rules']['full']['max_dd']:.1%}", flush=True)
+    report["H4_stop_rules"] = h4
+
+
+
 # --------------------------------------------------------------------------- main
 
 def main():
@@ -314,6 +348,9 @@ def main():
     ap.add_argument("--universe", type=int, default=500)
     ap.add_argument("--cost-bps", type=float, default=10.0)
     ap.add_argument("--n-positions", type=int, default=30)
+    ap.add_argument("--signal", choices=["fused", "momentum"], default="fused",
+                    help="Signal de sélection pour H2/H4")
+    ap.add_argument("--only-h2h4", action="store_true", help="Ne lancer que H2 et H4")
     args = ap.parse_args()
 
     close, volume, rets = load_panel(Path(args.panel))
@@ -329,6 +366,14 @@ def main():
         "panel_shape": list(close.shape), "eval_start": EVAL_START, "universe": args.universe,
         "cost_bps": args.cost_bps, "n_positions": args.n_positions, "nw_lags": NW_LAGS,
     }}
+
+    sel = fused if args.signal == "fused" else mom_s
+    report["meta"]["h2h4_signal"] = args.signal
+    if args.only_h2h4:
+        _run_h2_h4(report, sel, universe, rets, dates, bench, close, args)
+        Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False, default=float))
+        print(f"Rapport -> {args.out}", flush=True)
+        return
 
     # ---- H1 : IC des signaux
     print("H1 : IC…", flush=True)
@@ -368,34 +413,7 @@ def main():
         inc[f"k={k}"] = {"diff_ann": float(d.mean() * ANN), "paired_t": nw_tstat(d)}
     report["H1_incremental_fused_minus_momentum"] = inc
 
-    # ---- H2 : Black-Litterman vs équipondération (top N, mensuel)
-    print("H2 : Black-Litterman…", flush=True)
-    h2 = {}
-    h2_series = {}
-    for method in ("equal", "black_litterman"):
-        res = run_portfolio(top_n_weights(fused, universe, args.n_positions, method, close),
-                            rets, dates, 21, args.cost_bps)
-        h2_series[method] = res["ret"]
-        h2[method] = {**by_period(res["ret"], bench), "avg_turnover": float(res["turnover"].mean())}
-        print(f"  {method}: Sharpe {h2[method]['full']['sharpe']:.2f}", flush=True)
-    d = (h2_series["black_litterman"] - h2_series["equal"]).dropna()
-    h2["paired"] = {"diff_ann": float(d.mean() * ANN), "paired_t": nw_tstat(d)}
-    report["H2_black_litterman"] = h2
-
-    # ---- H4 : règles stop-loss / SMA
-    print("H4 : stops…", flush=True)
-    h4 = {}
-    base = run_portfolio(top_n_weights(fused, universe, args.n_positions, "equal"),
-                         rets, dates, 21, args.cost_bps)
-    stop = run_portfolio(top_n_weights(fused, universe, args.n_positions, "equal"),
-                         rets, dates, 21, args.cost_bps, daily_hook=make_stop_hook(close))
-    h4["no_rules"] = {**by_period(base["ret"], bench), "avg_turnover": float(base["turnover"].mean())}
-    h4["with_rules"] = {**by_period(stop["ret"], bench), "avg_turnover": float(stop["turnover"].mean())}
-    d = (stop["ret"] - base["ret"]).dropna()
-    h4["paired"] = {"diff_ann": float(d.mean() * ANN), "paired_t": nw_tstat(d)}
-    print(f"  sans règles Sharpe {h4['no_rules']['full']['sharpe']:.2f} DD {h4['no_rules']['full']['max_dd']:.1%} | "
-          f"avec règles Sharpe {h4['with_rules']['full']['sharpe']:.2f} DD {h4['with_rules']['full']['max_dd']:.1%}", flush=True)
-    report["H4_stop_rules"] = h4
+    _run_h2_h4(report, sel, universe, rets, dates, bench, close, args)
 
     Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False, default=float))
     print(f"Rapport -> {args.out}", flush=True)

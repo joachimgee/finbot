@@ -101,6 +101,7 @@ def run_professional_analysis(
     from financial_analyzer.daily import (
         review_positions, count_decisions, merge_fused_score,
         target_position_count, rank_candidates, buy_budget, max_position_value,
+        liquid_symbols, select_target,
         plan_buy_orders, submit_planned_orders, close_order_for_position,
     )
     from financial_analyzer.portfolio.signal_allocation import allocate, score_to_signal
@@ -224,58 +225,13 @@ Configuration :
         print(f"  💰 Equity totale: ${portfolio_equity:,.2f}")
         print(f"  📊 Positions actuelles: {len(current_positions)}")
         
-        portfolio_decisions = {}  # symbol -> 'SELL' / 'HOLD' / 'BUY_MORE'
-        
-        if current_positions:
-            print(f"\n  🔍 Analyse de {len(current_positions)} positions...")
-            
-            # OPTIMISATION: Récupérer TOUTES les bars en une seule requête batch
-            symbols_to_analyze = [pos['symbol'] for pos in current_positions]
-            start_date = datetime.now() - timedelta(days=90)
-            end_date = datetime.now()
-            
-            # Batch get_bars pour tous les symboles en parallèle
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-            bars_cache = {}
-            
-            def fetch_bars(symbol):
-                try:
-                    bars = adapter.get_bars(
-                        symbol=symbol,
-                        start=start_date,
-                        end=end_date,
-                        timeframe='1Day'
-                    )
-                    return symbol, bars
-                except Exception as e:
-                    return symbol, None
-            
-            print(f"    📥 Récupération parallèle des données pour {len(symbols_to_analyze)} symboles...")
-            with ThreadPoolExecutor(max_workers=10) as executor:
-                futures = {executor.submit(fetch_bars, sym): sym for sym in symbols_to_analyze}
-                for future in as_completed(futures):
-                    sym, bars = future.result()
-                    if bars is not None:
-                        bars_cache[sym] = bars
-            
-            print(f"    ✅ Données récupérées pour {len(bars_cache)}/{len(symbols_to_analyze)} symboles")
-            
-            # Décisions SELL / HOLD / BUY_MORE (financial_analyzer.daily.position_review)
-            portfolio_decisions = review_positions(current_positions, bars_cache)
-            for pos in current_positions:
-                sym = pos['symbol']
-                dec = portfolio_decisions[sym]
-                print(f"    • {sym}: {float(pos['qty']):.2f} shares, "
-                      f"${float(pos['market_value']):,.2f} ({float(pos.get('unrealized_plpc', 0)):+.2%})")
-                emoji = {'SELL': '🔴', 'BUY_MORE': '🟢'}.get(dec['decision'], '🟡')
-                print(f"      {emoji} {dec['decision']}: {', '.join(dec['reasons'])}")
-
-            counts = count_decisions(portfolio_decisions)
-            print(f"\n  📋 DÉCISIONS PORTFOLIO:")
-            print(f"    🔴 SELL: {counts['SELL']} positions")
-            print(f"    🟡 HOLD: {counts['HOLD']} positions")
-            print(f"    🟢 BUY_MORE: {counts['BUY_MORE']} positions")
-        else:
+        # Les décisions (rotation) sont prises à l'étape 10, une fois les scores
+        # connus : voir financial_analyzer.daily.position_review.
+        portfolio_decisions = {}
+        for pos in current_positions:
+            print(f"    • {pos['symbol']}: {float(pos['qty']):.2f} shares, "
+                  f"${float(pos['market_value']):,.2f} ({float(pos.get('unrealized_plpc', 0)):+.2%})")
+        if not current_positions:
             print(f"  ℹ️  Portfolio vide - démarrage nouvelle allocation")
         
         adapter.disconnect()
@@ -564,8 +520,18 @@ Configuration :
             print(f"   Fused score moyen: {signals_df['fused_score'].mean():.3f}")
             print(f"   Fused confidence moyenne: {signals_df['fused_confidence'].mean():.3f}")
         
-        # 7. Sélection top
-        top_syms = signals_df.nlargest(top, 'composite_score')['symbol'].tolist()
+        # 7. Univers éligible = conditions de la validation (docs/research/VALIDATION_2026-12.md) :
+        #    signal momentum 12-1 disponible ET parmi les 500 titres les plus liquides (prix >= 5 $).
+        #    Un titre sans signal validé n'est jamais classé sur le score professionnel seul.
+        liquid = set(liquid_symbols(bars_dict))
+        has_signal = signals_df['fused_score'].notna() if 'fused_score' in signals_df.columns \
+            else pd.Series(False, index=signals_df.index)
+        eligible_df = signals_df[has_signal & signals_df['symbol'].isin(liquid)]
+        print(f"\n✅ Univers éligible: {len(eligible_df)} titres "
+              f"(signal momentum + top {len(liquid)} liquidité)")
+
+        # Sélection top (reporting + candidats)
+        top_syms = eligible_df.nlargest(top, 'composite_score')['symbol'].tolist()
         print(f"\n🎯 Top {len(top_syms)} sélectionnés")
         
         # 8. OPTIMISATION & MODULES COMPLÉMENTAIRES (TOUS ACTIVÉS)
@@ -843,10 +809,33 @@ Configuration :
         )
         gateway = OrderGateway(adapter, _risk_guard, journal=_journal)
 
-        # ÉTAPE 1: Exécuter les ordres SELL pour positions à liquider
+        # ÉTAPE 1: Nombre de positions visé et sélection cible
+        # (financial_analyzer.daily.allocation)
+        print(f"\n  📊 SÉLECTION CIBLE...")
+        account = adapter.get_account()
+        equity = float(account.get('equity', 0))
+        cash = float(account.get('cash', 0))
+        avg_confidence = eligible_df.nlargest(50, 'composite_score')['confidence'].mean()
+        optimal_total_positions, factors = target_position_count(
+            risk_score=risk_score, equity=equity,
+            avg_confidence=avg_confidence, risk_level=risk_level,
+        )
+        target_syms = select_target(eligible_df, optimal_total_positions)
+
+        # ÉTAPE 2: Rotation (règle validée, H4) : on vend ce qui est sorti de la
+        # cible et les shorts hérités ; on garde le reste. Plus de stop-loss/SMA.
+        held_positions = adapter.get_positions()
+        portfolio_decisions = review_positions(
+            held_positions, target_syms, set(eligible_df['symbol']),
+        )
+        counts = count_decisions(portfolio_decisions)
+        print(f"    • Cible: {len(target_syms)} positions (risk_factor={factors['risk_factor']:.1f}, "
+              f"equity_factor={factors['equity_factor']:.1f}, conf_factor={factors['confidence_factor']:.1f})")
+        print(f"    • Positions détenues: {len(held_positions)} — 🔴 SELL {counts['SELL']} / 🟡 HOLD {counts['HOLD']}")
+
         sell_positions = [sym for sym, dec in portfolio_decisions.items() if dec['decision'] == 'SELL']
         if sell_positions:
-            print(f"\n  🔴 EXÉCUTION ORDRES SELL ({len(sell_positions)} positions)...")
+            print(f"\n  🔴 EXÉCUTION ORDRES DE CLÔTURE ({len(sell_positions)} positions)...")
             for sym in sell_positions:
                 try:
                     # Long -> SELL qty ; short -> BUY |qty| (couverture).
@@ -858,32 +847,16 @@ Configuration :
                     print(f"    ✅ {label} {sym}: {close_qty} shares (ordre {order.get('order_id', order.get('status', 'N/A'))})")
                     print(f"       Raison: {', '.join(portfolio_decisions[sym]['reasons'])}")
                 except Exception as e:
-                    print(f"    ❌ SELL {sym} échoué: {e}")
+                    print(f"    ❌ Clôture {sym} échouée: {e}")
         else:
-            print(f"\n  ℹ️  Aucune position à vendre")
+            print(f"\n  ℹ️  Aucune position à clôturer")
 
-        # ÉTAPE 2: Nombre de positions visé et sélection des candidats
-        # (financial_analyzer.daily.allocation)
-        print(f"\n  📊 CALCUL ALLOCATION ADAPTATIVE...")
-        account = adapter.get_account()
-        equity = float(account.get('equity', 0))
-        cash = float(account.get('cash', 0))
-        kept = sum(1 for d in portfolio_decisions.values() if d['decision'] != 'SELL')
-        avg_confidence = signals_df.nlargest(50, 'composite_score')['confidence'].mean()
-        optimal_total_positions, factors = target_position_count(
-            risk_score=risk_score, equity=equity,
-            avg_confidence=avg_confidence, risk_level=risk_level,
-        )
+        kept = counts['HOLD']
         new_positions_needed = max(0, optimal_total_positions - kept)
-        best_candidates = rank_candidates(signals_df, top_syms, portfolio_decisions, new_positions_needed)
-
+        best_candidates = rank_candidates(eligible_df, target_syms, portfolio_decisions, new_positions_needed)
         print(f"    • Equity totale: ${equity:,.2f} — cash: ${cash:,.2f}")
         print(f"    • Risk score: {risk_score:.1f}")
-        print(f"    • Confiance moyenne top 50: {avg_confidence:.2f}")
-        print(f"    • Positions conservées (HOLD + BUY_MORE): {kept}")
-        print(f"    • Target optimal: {optimal_total_positions} positions "
-              f"(risk_factor={factors['risk_factor']:.1f}, equity_factor={factors['equity_factor']:.1f}, "
-              f"conf_factor={factors['confidence_factor']:.1f})")
+        print(f"    • Positions conservées: {kept}")
         print(f"    • 🎯 Positions à acheter: {len(best_candidates)}")
 
         # ÉTAPE 3: Poids, budget et ordres d'achat
@@ -893,7 +866,7 @@ Configuration :
         gross_exposure = sum(abs(float(p.get('market_value', 0) or 0)) for p in positions_now)
         budget = buy_budget(cash=cash, equity=equity, gross_exposure=gross_exposure)
         position_cap = max_position_value(equity, optimal_total_positions)
-        scores = signals_df.drop_duplicates('symbol').set_index('symbol')['composite_score']
+        scores = eligible_df.drop_duplicates('symbol').set_index('symbol')['composite_score']
         candidate_signals = {sym: score_to_signal(scores[sym]) for sym in best_candidates}
         if allocation == 'equal':
             # Équipondération historique : tout candidat retenu reçoit un poids.

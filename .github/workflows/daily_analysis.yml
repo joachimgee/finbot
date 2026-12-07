@@ -7,9 +7,11 @@ name: Daily Analysis
 
 on:
   schedule:
-    # 13:35 UTC en semaine ≈ ouverture du marché US (09:35 ET en heure d'été,
-    # 08:35 ET en heure d'hiver). Un seul cron : pas de double exécution.
-    - cron: '35 13 * * 1-5'
+    # Rééquilibrage HEBDOMADAIRE (lundi), fréquence retenue par la validation
+    # (docs/research/VALIDATION_2026-12.md, H3) : le quotidien multiplie les
+    # coûts sans gain de signal. 13:35 UTC ≈ ouverture US (09:35 ET en été,
+    # 08:35 ET en hiver). Un seul cron : pas de double exécution.
+    - cron: '35 13 * * 1'
   workflow_dispatch:
     inputs:
       limit:
