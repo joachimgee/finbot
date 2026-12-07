@@ -78,7 +78,7 @@ jobs:
             --limit "${{ github.event.inputs.limit || '12000' }}" \
             --regions "${{ github.event.inputs.regions || 'global' }}" \
             --top 200 \
-            --days 365 \
+            --days 420 \
             --risk-level medium-high \
             --weighting ic-weighted \
             --output daily_master_result.csv

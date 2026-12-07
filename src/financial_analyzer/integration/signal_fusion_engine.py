@@ -91,14 +91,22 @@ class SignalFusionEngine:
         fallback_mode: Si True, continue même si certains modules échouent
     """
     
+    # Sources réelles uniquement. `momentum_12_1` est le seul facteur validé
+    # OOS (données Alpaca, net de coûts) : il porte le poids principal.
     DEFAULT_WEIGHTS = {
-        'technical': 0.20,
-        'fundamental': 0.25,
-        'sentiment': 0.15,
-        'ml_lstm': 0.20,
-        'ml_factor': 0.10,
-        'rl': 0.10,
+        'momentum_12_1': 0.50,
+        'technical': 0.30,
+        'sentiment': 0.20,
     }
+
+    # Sources sans implémentation réelle (constantes / proxy déguisé). Elles
+    # s'ABSTIENNENT toujours : elles ne doivent jamais voter dans la décision
+    # tant qu'elles n'ont pas passé le portail de validation OOS.
+    PLACEHOLDER_SOURCES = ('fundamental', 'ml_lstm', 'ml_factor', 'rl')
+
+    # 12-1 momentum : rendement de t-252 à t-21 (séances).
+    MOMENTUM_LOOKBACK = 252
+    MOMENTUM_SKIP = 21
     
     def __init__(
         self,
@@ -120,7 +128,17 @@ class SignalFusionEngine:
             weighting_history: Historique des retours par source pour réallocation evidence-based
             auto_reweight: Si True et history fourni, recalcule les poids
         """
-        self.source_weights = source_weights or self.DEFAULT_WEIGHTS.copy()
+        self.source_weights = dict(source_weights or self.DEFAULT_WEIGHTS)
+        stub_weighted = [
+            k for k in self.PLACEHOLDER_SOURCES if self.source_weights.get(k, 0) > 0
+        ]
+        if stub_weighted:
+            logger.warning(
+                f"Placeholder sources {stub_weighted} have no real implementation: "
+                "they abstain and their weight is dropped."
+            )
+        for k in self.PLACEHOLDER_SOURCES:
+            self.source_weights.pop(k, None)
         # Normaliser poids
         total = sum(self.source_weights.values())
         if total > 0:
@@ -150,10 +168,17 @@ class SignalFusionEngine:
                     for src, w in result.weights.items():
                         if src in self.source_weights:
                             self.source_weights[src] = w
+                    self._renormalize_weights()
                     logger.info(f"✅ Reweighting evidence-based appliqué: {self.source_weights}")
             except Exception as e:
                 logger.warning(f"⚠️ Reweighting échoué, utilisation des poids par défaut: {e}")
         logger.info(f"SignalFusionEngine initialized: weights={self.source_weights}, min_sources={self.min_sources}")
+
+    def _renormalize_weights(self) -> None:
+        """Ramène la somme des poids à 1 (après reweighting partiel)."""
+        total = sum(self.source_weights.values())
+        if total > 0:
+            self.source_weights = {k: v / total for k, v in self.source_weights.items()}
 
     def update_weights_from_history(self, history: pd.DataFrame, min_change: float = 0.02) -> Dict[str, float]:
         """Met à jour dynamiquement les poids à partir d'un nouvel historique.
@@ -178,6 +203,7 @@ class SignalFusionEngine:
                 logger.debug("Changement de poids < seuil, pas d'update")
                 return self.source_weights
             self.source_weights.update({k: v for k, v in result.weights.items() if k in self.source_weights})
+            self._renormalize_weights()
             logger.info(f"🔄 Poids mis à jour dynamiquement: {self.source_weights}")
             return self.source_weights
         except Exception as e:
@@ -286,8 +312,15 @@ class SignalFusionEngine:
         
         try:
             from financial_analyzer.features.technical import TechnicalFeatureEngine
-            engine = TechnicalFeatureEngine(ohlcv=price_data)
-            features = engine.compute()
+            # Les barres Alpaca sont en minuscules ; TechnicalFeatureEngine exige
+            # Open/High/Low/Close/Volume. (Avant ce correctif, l'appel échouait
+            # toujours en silence : la source technique n'a jamais voté.)
+            ohlcv = price_data.rename(columns={
+                'open': 'Open', 'high': 'High', 'low': 'Low',
+                'close': 'Close', 'volume': 'Volume',
+            })
+            engine = TechnicalFeatureEngine(ohlcv=ohlcv)
+            features = engine.calculate_all_features()
             if features.empty:
                 return None
             
@@ -295,8 +328,8 @@ class SignalFusionEngine:
             latest = features.iloc[-1]
             
             # RSI (oversold/overbought)
-            rsi_signal = 0.0
-            if 'rsi_14' in latest:
+            rsi_signal = 0.5
+            if 'rsi_14' in latest and np.isfinite(latest['rsi_14']):
                 rsi = float(latest['rsi_14'])
                 if rsi < 30:
                     rsi_signal = 0.7  # Oversold = buy signal
@@ -306,15 +339,18 @@ class SignalFusionEngine:
                     rsi_signal = 0.5
             
             # MACD histogram
+            # Histogramme MACD rapporté au prix (sinon il sature pour tout titre
+            # cotant plus de quelques dollars) : ±1 % du prix = signal plein.
             macd_signal = 0.5
-            if 'macd_histogram' in latest:
-                macd_hist = float(latest['macd_histogram'])
-                macd_signal = 0.5 + np.clip(macd_hist * 10, -0.5, 0.5)
+            close_last = float(price_data['close'].iloc[-1])
+            if 'macd_histogram' in latest and close_last > 0 and np.isfinite(latest['macd_histogram']):
+                macd_rel = float(latest['macd_histogram']) / close_last
+                macd_signal = 0.5 + float(np.clip(macd_rel * 50, -0.5, 0.5))
             
             # Bollinger position
             bb_signal = 0.5
             if all(k in latest for k in ['bollinger_upper', 'bollinger_lower']):
-                close = float(price_data['close'].iloc[-1])
+                close = close_last
                 bb_upper = float(latest['bollinger_upper'])
                 bb_lower = float(latest['bollinger_lower'])
                 bb_range = bb_upper - bb_lower
@@ -338,43 +374,53 @@ class SignalFusionEngine:
             logger.debug(f"Technical signal failed for {symbol}: {e}")
             return None
     
+    def _get_momentum_signal(
+        self,
+        symbol: str,
+        price_data: pd.DataFrame
+    ) -> Optional[SignalComponent]:
+        """Facteur momentum 12-1 (validé OOS sur données réelles Alpaca).
+
+        Rendement entre t-252 et t-21 séances, mappé dans [0, 1] par
+        0.5 + 0.5 * tanh(3 * mom) (même transformation que LiveTradingPipeline).
+        S'abstient (None) si l'historique est insuffisant : jamais de proxy.
+        """
+        if self.source_weights.get('momentum_12_1', 0) <= 0:
+            return None
+        try:
+            close = price_data['close'].dropna()
+            if len(close) < self.MOMENTUM_LOOKBACK:
+                return None
+            past = float(close.iloc[-self.MOMENTUM_LOOKBACK])
+            recent = float(close.iloc[-self.MOMENTUM_SKIP])
+            if past <= 0 or not np.isfinite(past) or not np.isfinite(recent):
+                return None
+            mom = recent / past - 1.0
+            score = 0.5 + 0.5 * float(np.tanh(3.0 * mom))
+            return SignalComponent(
+                source='momentum_12_1',
+                score=score,
+                confidence=0.7,
+                weight=self.source_weights['momentum_12_1'],
+                metadata={'momentum_12_1': mom},
+            )
+        except Exception as e:
+            logger.debug(f"Momentum 12-1 signal failed for {symbol}: {e}")
+            return None
+
     def _get_fundamental_signal(
         self,
         symbol: str,
         fundamental_data: Optional[Dict] = None
     ) -> Optional[SignalComponent]:
+        """Placeholder : score constant 0.5. Pas de fondamentaux point-in-time
+        disponibles -> aucun signal honnête possible. S'abstient toujours.
+
+        Réactiver uniquement avec une implémentation réelle ayant passé le
+        portail de validation OOS (IC t > 2 et Sharpe net > 0).
         """
-        Génère signal fondamental (P/E, ROE, debt ratios, etc.).
-        
-        Args:
-            symbol: Symbole
-            fundamental_data: Données fondamentales (si disponibles)
-        
-        Returns:
-            SignalComponent ou None si échec
-        """
-        engine = self._init_fundamental_engine()
-        if engine is None or fundamental_data is None:
-            return None
-        
-        try:
-            # Placeholder: normaliser ratios fondamentaux
-            # Dans production, utiliser FundamentalFeatureEngine.compute()
-            score = 0.5  # Neutre par défaut
-            confidence = 0.5
-            
-            return SignalComponent(
-                source='fundamental',
-                score=score,
-                confidence=confidence,
-                weight=self.source_weights.get('fundamental', 1.0),
-                metadata={}
-            )
-        
-        except Exception as e:
-            logger.debug(f"Fundamental signal failed for {symbol}: {e}")
-            return None
-    
+        return None
+
     def _get_sentiment_signal(
         self,
         symbol: str,
@@ -395,7 +441,11 @@ class SignalFusionEngine:
             return None
         
         try:
-            sentiment_scores = pipeline.get_sentiment([symbol], lookback_hours=lookback_hours)
+            # neutral_if_missing=False : pas de données -> abstention (et non un
+            # 0.5 constant qui diluerait les vraies sources).
+            sentiment_scores = pipeline.get_sentiment(
+                [symbol], lookback_hours=lookback_hours, neutral_if_missing=False
+            )
             if symbol not in sentiment_scores:
                 return None
             
@@ -421,109 +471,38 @@ class SignalFusionEngine:
         symbol: str,
         price_data: pd.DataFrame
     ) -> Optional[SignalComponent]:
+        """Placeholder : aucun modèle LSTM entraîné (l'ancien code renvoyait un
+        proxy momentum 5 jours déguisé). S'abstient toujours.
+
+        Réactiver uniquement avec une implémentation réelle ayant passé le
+        portail de validation OOS (IC t > 2 et Sharpe net > 0).
         """
-        Génère signal LSTM (prédiction returns futurs).
-        
-        Args:
-            symbol: Symbole
-            price_data: Données prix historiques
-        
-        Returns:
-            SignalComponent ou None si échec
-        """
-        predictor = self._init_lstm_predictor()
-        if predictor is None or len(price_data) < 60:
-            return None
-        
-        try:
-            # Placeholder: dans production, utiliser modèle pré-entraîné
-            # Ici: signal aléatoire avec légère persistance
-            recent_returns = price_data['close'].pct_change().tail(5).mean()
-            score = 0.5 + np.clip(float(recent_returns) * 10, -0.3, 0.3)
-            confidence = 0.65
-            
-            return SignalComponent(
-                source='ml_lstm',
-                score=score,
-                confidence=confidence,
-                weight=self.source_weights.get('ml_lstm', 1.0),
-                metadata={'recent_momentum': float(recent_returns)}
-            )
-        
-        except Exception as e:
-            logger.debug(f"LSTM signal failed for {symbol}: {e}")
-            return None
-    
+        return None
+
     def _get_ml_factor_signal(
         self,
         symbol: str
     ) -> Optional[SignalComponent]:
+        """Placeholder : score constant 0.5. S'abstient toujours.
+
+        Réactiver uniquement avec une implémentation réelle ayant passé le
+        portail de validation OOS (IC t > 2 et Sharpe net > 0).
         """
-        Génère signal ML factor (news events, earnings, etc.).
-        
-        Args:
-            symbol: Symbole
-        
-        Returns:
-            SignalComponent ou None si échec
-        """
-        engine = self._init_ml_factor_engine()
-        if engine is None:
-            return None
-        
-        try:
-            # Placeholder
-            score = 0.5
-            confidence = 0.55
-            
-            return SignalComponent(
-                source='ml_factor',
-                score=score,
-                confidence=confidence,
-                weight=self.source_weights.get('ml_factor', 1.0),
-                metadata={}
-            )
-        
-        except Exception as e:
-            logger.debug(f"ML factor signal failed for {symbol}: {e}")
-            return None
-    
+        return None
+
     def _get_rl_signal(
         self,
         symbol: str,
         price_data: pd.DataFrame
     ) -> Optional[SignalComponent]:
+        """Placeholder : score constant 0.5, aucun agent RL entraîné.
+        S'abstient toujours.
+
+        Réactiver uniquement avec une implémentation réelle ayant passé le
+        portail de validation OOS (IC t > 2 et Sharpe net > 0).
         """
-        Génère signal RL (agent entraîné).
-        
-        Args:
-            symbol: Symbole
-            price_data: Données prix
-        
-        Returns:
-            SignalComponent ou None si échec
-        """
-        pipeline = self._init_rl_pipeline()
-        if pipeline is None:
-            return None
-        
-        try:
-            # Placeholder
-            score = 0.5
-            confidence = 0.70
-            
-            return SignalComponent(
-                source='rl',
-                score=score,
-                confidence=confidence,
-                weight=self.source_weights.get('rl', 1.0),
-                metadata={}
-            )
-        
-        except Exception as e:
-            logger.debug(f"RL signal failed for {symbol}: {e}")
-            return None
-    
+        return None
+
     def generate_signal(
         self,
         symbol: str,
@@ -554,6 +533,11 @@ class SignalFusionEngine:
         # Collecter signaux de toutes sources
         components: List[SignalComponent] = []
         
+        # 0. Momentum 12-1 (facteur validé OOS)
+        mom_signal = self._get_momentum_signal(symbol, price_data)
+        if mom_signal:
+            components.append(mom_signal)
+
         # 1. Technical
         tech_signal = self._get_technical_signal(symbol, price_data)
         if tech_signal:
@@ -675,6 +659,8 @@ class SignalFusionEngine:
     def get_stats(self) -> Dict:
         """Retourne statistiques d'utilisation."""
         active_sources = []
+        if self.source_weights.get('momentum_12_1', 0) > 0:
+            active_sources.append('momentum_12_1')
         if self._technical_engine not in (None, False):
             active_sources.append('technical')
         if self._fundamental_engine not in (None, False):

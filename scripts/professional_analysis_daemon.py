@@ -558,21 +558,16 @@ Configuration :
 
         # 6. Calcul scores professionnels (300+ facteurs) + FUSION MULTI-SOURCES
         print(f"\n🧠 Calcul scores professionnels (~300+ facteurs par symbole)...")
-        print(f"🔗 Fusion signaux multi-sources: Technical + Fundamental + Sentiment + ML + RL")
+        print(f"🔗 Fusion signaux multi-sources: Momentum 12-1 + Technical + Sentiment")
         
         # Initialize fusion engine
         # Historique de performance (placeholder) pour reweighting evidence-based
         # Dans une version future, charger depuis stockage persistant.
         performance_history = None
         fusion_engine = SignalFusionEngine(
-            source_weights={
-                'technical': 0.20,
-                'fundamental': 0.25,
-                'sentiment': 0.15,
-                'ml_lstm': 0.20,
-                'ml_factor': 0.10,
-                'rl': 0.10,
-            },
+            # Sources réelles uniquement (les placeholders fundamental/ml_lstm/
+            # ml_factor/rl s'abstiennent) ; momentum 12-1 = facteur validé OOS.
+            source_weights=dict(SignalFusionEngine.DEFAULT_WEIGHTS),
             min_sources=2,
             fallback_mode=True,
             weighting_history=performance_history,
@@ -611,7 +606,7 @@ Configuration :
                 signal_data['fused_score'] = fused_row['composite_score']
                 signal_data['fused_confidence'] = fused_row['confidence']
                 # Copier sous-scores des sources
-                for source in ['technical', 'fundamental', 'sentiment', 'ml_lstm', 'ml_factor', 'rl']:
+                for source in fusion_engine.source_weights:
                     if f'{source}_score' in fused_row:
                         signal_data[f'{source}_score'] = fused_row[f'{source}_score']
                     if f'{source}_confidence' in fused_row:
@@ -1129,8 +1124,8 @@ def main():
                         help='Nombre max de symboles (défaut: 12000)')
     parser.add_argument('--top', type=int, default=200,
                         help='Top N positions (défaut: 200)')
-    parser.add_argument('--days', type=int, default=365,
-                        help='Historique en jours (défaut: 365)')
+    parser.add_argument('--days', type=int, default=420,
+                        help='Historique en jours calendaires (défaut: 420, requis pour le momentum 12-1 = 252 séances)')
     parser.add_argument('--risk-level', type=str, default='medium-high',
                         choices=['low', 'medium', 'medium-high', 'high'],
                         help='Niveau de risque')

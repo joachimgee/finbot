@@ -179,9 +179,13 @@ bonnes corrections vivent sur un pipeline orphelin.
   (déjà corrigé, testé) le moteur de décision du daemon, soit (b) porter les
   corrections dans `SignalFusionEngine` + step-10. Recommandé : **(a)** — un seul
   moteur signaux→allocation→ordres, déjà durci.
-- [ ] **Quarantaine des sources stub du `SignalFusionEngine`** (si (b) retenu) :
-  `ml_lstm`/`ml_factor`/`rl` s'abstiennent (poids 0 + log) au lieu d'injecter des
-  constantes ; renormaliser sur les sources réelles.
+- [x] **Quarantaine des sources stub du `SignalFusionEngine`** (fait, 2026-12) :
+  `fundamental`/`ml_lstm`/`ml_factor`/`rl` s'abstiennent toujours (poids retiré +
+  log) ; le sentiment s'abstient sans données au lieu d'injecter 0.5 ; poids
+  renormalisés (y compris après reweighting). Corrigé au passage : la source
+  `technical` n'avait **jamais** voté (colonnes en minuscules + méthode
+  `compute()` inexistante, erreur avalée en debug).
+  *Mesure de sûreté sur le chemin réel ; ne tranche pas la décision (a)/(b).*
 - [ ] **Supprimer le double moteur** : un seul chemin signaux→ordres exécuté par le
   daemon ; l'autre est retiré du chemin d'import de prod (ou supprimé).
 - [ ] **Tests bout-en-bout du daemon** (broker mocké) : le signal réel n'est jamais
@@ -189,8 +193,11 @@ bonnes corrections vivent sur un pipeline orphelin.
 
 ### P1 — Rendre l'edge tradeable & fiabiliser la décision
 
-- [ ] **Câbler `momentum_12_1` validé comme source du chemin canonique** (fait dans
-  le pipeline ; à propager au chemin réellement exécuté selon la décision P0).
+- [x] **Câbler `momentum_12_1` validé comme source du chemin réel** : source
+  principale du `SignalFusionEngine` (poids 0.5), historique du daemon porté à
+  420 jours calendaires (252 séances requises).
+- [ ] **Valider OOS la source `technical`** (RSI/MACD/Bollinger) : elle vote
+  désormais mais n'a jamais passé le portail de validation.
 - [ ] **Sweep de période de rebalancement** (`rebalance_every` = 5/10/21) sur les 7
   facteurs significatifs → retenir la config *tradeable* (Sharpe net > 0). Documenter.
 - [ ] **Investiguer l'anomalie du combinateur** (IC négatif / Sharpe net positif) :
