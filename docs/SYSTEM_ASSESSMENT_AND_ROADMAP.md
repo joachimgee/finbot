@@ -175,10 +175,11 @@ rebalancement** (levier turnover/coûts) pour devenir rentables.
 Le trou n°1 : le daemon trade via un fusion engine stub-lourd, pendant que les
 bonnes corrections vivent sur un pipeline orphelin.
 
-- [ ] **Décider du chemin canonique unique** : soit (a) faire du `LiveTradingPipeline`
-  (déjà corrigé, testé) le moteur de décision du daemon, soit (b) porter les
-  corrections dans `SignalFusionEngine` + step-10. Recommandé : **(a)** — un seul
-  moteur signaux→allocation→ordres, déjà durci.
+- [x] **Décider du chemin canonique unique** — **(b) retenu** (2026-12) : le daemon
+  `scripts/professional_analysis_daemon.py` est le moteur unique. Les corrections
+  de signaux ont été portées dans `SignalFusionEngine` ; l'allocation
+  Black-Litterman de l'ex-pipeline est extraite dans
+  `portfolio/signal_allocation.py` (`--allocation black_litterman`, off par défaut).
 - [x] **Quarantaine des sources stub du `SignalFusionEngine`** (fait, 2026-12) :
   `fundamental`/`ml_lstm`/`ml_factor`/`rl` s'abstiennent toujours (poids retiré +
   log) ; le sentiment s'abstient sans données au lieu d'injecter 0.5 ; poids
@@ -186,10 +187,20 @@ bonnes corrections vivent sur un pipeline orphelin.
   `technical` n'avait **jamais** voté (colonnes en minuscules + méthode
   `compute()` inexistante, erreur avalée en debug).
   *Mesure de sûreté sur le chemin réel ; ne tranche pas la décision (a)/(b).*
-- [ ] **Supprimer le double moteur** : un seul chemin signaux→ordres exécuté par le
-  daemon ; l'autre est retiré du chemin d'import de prod (ou supprimé).
-- [ ] **Tests bout-en-bout du daemon** (broker mocké) : le signal réel n'est jamais
-  une constante ; chaque ordre passe par `OrderGateway`.
+- [x] **Supprimer le double moteur** : `LiveTradingPipeline` archivé dans
+  `docs/archive/live_trading_pipeline/` (non importable, non testé), ainsi que
+  `run_continuous_alpaca_trading.py`, 3e moteur qui soumettait **en direct** à
+  Alpaca sans `OrderGateway`/`RiskGuard`.
+- [~] **Découper le daemon en modules testables** : étapes de décision extraites
+  dans `financial_analyzer/daily/` (revue des positions, fusion des scores,
+  nombre de positions, sélection, budget, plan d'ordres, soumission) avec tests.
+  Corrigé au passage : budget = cash (et non toute l'equity → achats sur marge),
+  un BUY_MORE ne peut plus produire de vente, `logger` non défini (les alertes de
+  réconciliation levaient `NameError`), plantage si la fusion ne rend aucun
+  signal. Ajout de `--dry-run`. Reste : univers, pré-analyse, étapes 8.x.
+- [~] **Tests bout-en-bout du daemon** (broker mocké) : le signal réel n'est jamais
+  une constante (tests `SignalFusionEngine`) ; chaque ordre passe par
+  `OrderGateway` (test statique AST). Reste : un run complet avec broker mocké.
 
 ### P1 — Rendre l'edge tradeable & fiabiliser la décision
 
