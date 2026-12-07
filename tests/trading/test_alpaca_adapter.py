@@ -318,6 +318,39 @@ class TestAccount:
         assert result['maintenance_margin'] == 0.00
         assert result['daytrade_count'] == 0
     
+    def test_get_account_without_daytrade_count(self, adapter, mock_alpaca_api):
+        """Regression: Alpaca no longer returns `daytrade_count` (payload
+        observed on the paper API, Dec 2026). get_account must not crash."""
+        from alpaca_trade_api.entity import Account
+
+        adapter.api.get_account.return_value = Account({
+            'status': 'ACTIVE',
+            'cash': '96990.14',
+            'equity': '97170.42',
+            'buying_power': '251692.17',
+            'portfolio_value': '97170.42',
+            'initial_margin': '1234.50',
+            'maintenance_margin': '800.00',
+            'currency': 'USD',
+        })
+
+        result = adapter.get_account()
+
+        assert result['cash'] == 96990.14
+        assert result['equity'] == 97170.42
+        assert result['portfolio_value'] == 97170.42
+        assert result['initial_margin'] == 1234.50
+        assert result['daytrade_count'] is None
+
+    def test_get_account_missing_essential_field_raises(self, adapter, mock_alpaca_api):
+        """Fail-safe: an account without equity is unusable -> error."""
+        from alpaca_trade_api.entity import Account
+
+        adapter.api.get_account.return_value = Account({'cash': '1.0'})
+
+        with pytest.raises(BrokerAPIError):
+            adapter.get_account()
+
     def test_get_account_not_connected(self):
         """Test get account when not connected."""
         adapter = AlpacaAdapter(api_key='key', secret_key='secret', mode='paper')

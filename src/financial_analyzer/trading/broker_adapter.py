@@ -250,7 +250,8 @@ class BrokerAdapter(ABC):
                 - portfolio_value: Total portfolio value
                 - initial_margin: Initial margin requirement
                 - maintenance_margin: Maintenance margin requirement
-                - daytrade_count: Number of day trades (for PDT rule)
+                - daytrade_count: Number of day trades (for PDT rule), or None
+                  if the broker no longer reports it
         
         Raises:
             BrokerAPIError: If API call fails
