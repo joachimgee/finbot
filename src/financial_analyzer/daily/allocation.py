@@ -88,11 +88,26 @@ def rank_candidates(
     return [s for s, _ in scored[:n]]
 
 
-def buy_budget(cash: float, equity: float, reserve_pct: float = DEFAULT_CASH_RESERVE) -> float:
-    """Montant déployable en achats : le cash disponible, moins une réserve.
+def buy_budget(
+    cash: float,
+    equity: float,
+    gross_exposure: float = 0.0,
+    reserve_pct: float = DEFAULT_CASH_RESERVE,
+) -> float:
+    """Montant déployable en achats, sans levier.
 
-    Correctif : l'ancien daemon répartissait **toute l'equity** sur les seules
-    nouvelles positions, en ignorant la valeur déjà investie dans les positions
-    conservées -> achats sur marge. On ne déploie que le cash, jamais de levier.
+    = min(cash, equity * (1 - réserve) - exposition brute), borné à 0.
+    L'exposition brute est la somme des |valeurs de marché| des positions.
+
+    Correctifs : l'ancien daemon répartissait **toute l'equity** sur les seules
+    nouvelles positions (achats sur marge) ; et le cash seul ne suffit pas, car
+    il inclut le produit des ventes à découvert.
     """
-    return max(0.0, float(cash) - max(0.0, float(equity)) * reserve_pct)
+    equity = max(0.0, float(equity))
+    headroom = equity * (1.0 - reserve_pct) - max(0.0, float(gross_exposure))
+    return max(0.0, min(float(cash), headroom))
+
+
+def max_position_value(equity: float, target_positions: int) -> float:
+    """Valeur maximale d'une ligne : equity répartie sur le nombre visé."""
+    return max(0.0, float(equity)) / max(1, int(target_positions))

@@ -21,6 +21,7 @@ from financial_analyzer.daily.allocation import (
     target_position_count,
     rank_candidates,
     buy_budget,
+    max_position_value,
 )
 from financial_analyzer.daily.orders import (
     PlannedOrder,
@@ -38,6 +39,7 @@ __all__ = [
     "target_position_count",
     "rank_candidates",
     "buy_budget",
+    "max_position_value",
     "PlannedOrder",
     "close_order_for_position",
     "plan_buy_orders",

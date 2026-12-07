@@ -6,6 +6,7 @@ import pytest
 from financial_analyzer.daily import (
     buy_budget,
     count_decisions,
+    max_position_value,
     merge_fused_score,
     plan_buy_orders,
     rank_candidates,
@@ -95,9 +96,21 @@ def test_rank_candidates_excludes_held_except_buy_more():
 
 
 def test_buy_budget_uses_cash_not_equity():
-    # 55 positions conservées : equity 100k dont seulement 20k de cash
-    assert buy_budget(cash=20_000, equity=100_000) == pytest.approx(18_000)
-    assert buy_budget(cash=500, equity=100_000) == 0.0
+    # equity 100k dont 80k investis : 100k*0.98 - 80k = 18k
+    assert buy_budget(cash=20_000, equity=100_000, gross_exposure=80_000) == pytest.approx(18_000)
+    assert buy_budget(cash=500, equity=100_000) == 500.0
+    assert buy_budget(cash=0, equity=100_000) == 0.0
+
+
+def test_buy_budget_ignores_short_sale_proceeds():
+    # Short de 30k : le cash (130k) inclut le produit de la vente à découvert,
+    # mais l'exposition brute (30k) réduit la marge disponible -> 68k, pas 130k.
+    assert buy_budget(cash=130_000, equity=100_000, gross_exposure=30_000) == pytest.approx(68_000)
+
+
+def test_max_position_value():
+    assert max_position_value(97_000, 36) == pytest.approx(97_000 / 36)
+    assert max_position_value(1_000, 0) == 1_000
 
 
 # --- orders ------------------------------------------------------------------
@@ -110,6 +123,24 @@ def test_plan_buy_orders_never_sells():
         current_qty={"B": 500},  # BUY_MORE déjà au-dessus de sa cible
     )
     assert orders == [PlannedOrder("A", 50, "buy", 100.0)]
+
+
+def test_plan_buy_orders_caps_each_line():
+    """Cas du dry-run réel : 4 achats, 95k de budget -> plafond ~2,7k par ligne."""
+    cap = max_position_value(97_000, 36)
+    orders = plan_buy_orders(
+        weights={"A": 0.25, "B": 0.25, "C": 0.25, "D": 0.25},
+        budget=95_000,
+        prices={"A": 50.0, "B": 20.0, "C": 10.0, "D": 100.0},
+        max_position_value=cap,
+    )
+    for o in orders:
+        assert o.qty * o.price <= cap + 1e-9
+
+
+def test_plan_buy_orders_skips_penny_stocks():
+    orders = plan_buy_orders({"FGL": 0.5, "OK": 0.5}, 10_000, {"FGL": 0.93, "OK": 20.0})
+    assert [o.symbol for o in orders] == ["OK"]
 
 
 def test_plan_buy_orders_skips_missing_or_bad_prices():

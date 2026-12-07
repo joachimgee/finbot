@@ -100,7 +100,7 @@ def run_professional_analysis(
     from financial_analyzer.learning.portfolio_learner import PortfolioLearner
     from financial_analyzer.daily import (
         review_positions, count_decisions, merge_fused_score,
-        target_position_count, rank_candidates, buy_budget,
+        target_position_count, rank_candidates, buy_budget, max_position_value,
         plan_buy_orders, submit_planned_orders, close_order_for_position,
     )
     from financial_analyzer.portfolio.signal_allocation import allocate, score_to_signal
@@ -887,8 +887,12 @@ Configuration :
         print(f"    • 🎯 Positions à acheter: {len(best_candidates)}")
 
         # ÉTAPE 3: Poids, budget et ordres d'achat
-        # Budget = cash disponible (jamais l'equity entière : pas de levier).
-        budget = buy_budget(cash=cash, equity=equity)
+        # Budget sans levier (cash, exposition brute) ; une ligne ne dépasse pas
+        # equity / nombre de positions visé.
+        positions_now = adapter.get_positions()
+        gross_exposure = sum(abs(float(p.get('market_value', 0) or 0)) for p in positions_now)
+        budget = buy_budget(cash=cash, equity=equity, gross_exposure=gross_exposure)
+        position_cap = max_position_value(equity, optimal_total_positions)
         scores = signals_df.drop_duplicates('symbol').set_index('symbol')['composite_score']
         candidate_signals = {sym: score_to_signal(scores[sym]) for sym in best_candidates}
         if allocation == 'equal':
@@ -906,9 +910,12 @@ Configuration :
             except Exception as e:
                 print(f"  ⚠️ Prix indisponible pour {sym}: {e}")
         current_qty = {
-            p['symbol']: float(p['qty']) for p in adapter.get_positions() if p['symbol'] in weights
+            p['symbol']: float(p['qty']) for p in positions_now if p['symbol'] in weights
         }
-        planned = plan_buy_orders(weights, budget, last_prices, current_qty)
+        print(f"    • Exposition brute: ${gross_exposure:,.2f} — plafond par ligne: ${position_cap:,.2f}")
+        planned = plan_buy_orders(
+            weights, budget, last_prices, current_qty, max_position_value=position_cap,
+        )
 
         print(f"\n  🟢 SOUMISSION ORDRES BUY ({len(planned)} ordres){' [DRY-RUN]' if dry_run else ''}...")
         orders_submitted, orders_failed = submit_planned_orders(gateway, planned, dry_run=dry_run)

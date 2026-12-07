@@ -71,12 +71,14 @@ def test_long_behaviour_unchanged_and_tagged():
     ("26", ("sell", 26)),
     (-12, ("buy", 12)),
     ("-111", ("buy", 111)),
+    (10.6, ("sell", 10.6)),   # fractionnaire : quantité exacte, jamais arrondie
+    (-0.2, ("buy", 0.2)),
 ])
 def test_close_order_for_position(qty, expected):
     assert close_order_for_position(qty) == expected
 
 
-@pytest.mark.parametrize("qty", [0, 0.2, float("nan"), float("inf")])
+@pytest.mark.parametrize("qty", [0, float("nan"), float("inf")])
 def test_close_order_rejects_invalid_qty(qty):
     with pytest.raises(ValueError):
         close_order_for_position(qty)
