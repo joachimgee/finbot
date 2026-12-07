@@ -62,3 +62,22 @@ def test_allocate_falls_back_to_proportional():
     assert allocate(sig, method="equal") == {"A": 0.5, "B": 0.5}
     with pytest.raises(ValueError):
         allocate(sig, method="nope")
+
+
+def test_black_litterman_keeps_assets_with_a_few_missing_days(monkeypatch):
+    """Régression : un seul jour manquant excluait le titre de l'optimisation."""
+    import financial_analyzer.portfolio.optimizer as opt_mod
+
+    seen = {}
+    real = opt_mod.PortfolioOptimizer
+
+    class Spy(real):
+        def __init__(self, returns, *a, **k):
+            seen["cols"] = list(returns.columns)
+            super().__init__(returns, *a, **k)
+
+    monkeypatch.setattr(opt_mod, "PortfolioOptimizer", Spy)
+    prices = _prices(["A", "B", "C"], n=120)
+    prices.iloc[50, 1] = np.nan  # B : un jour manquant
+    black_litterman_weights({"A": 0.5, "B": 0.9, "C": 0.5}, prices)
+    assert seen["cols"] == ["A", "B", "C"]

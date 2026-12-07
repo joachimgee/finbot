@@ -81,7 +81,12 @@ def black_litterman_weights(
     if not cols:
         return None
 
-    returns = prices[cols].pct_change().dropna(how="all").dropna(axis=1)
+    # Quelques jours manquants (suspension, jour férié local) ne doivent pas
+    # exclure un titre : report limité du dernier prix, puis on écarte seulement
+    # les colonnes trop lacunaires (> 10 % de rendements manquants).
+    px = prices[cols].ffill(limit=5)
+    returns = px.pct_change(fill_method=None).iloc[1:]
+    returns = returns.loc[:, returns.isna().mean() <= 0.10].fillna(0.0)
     if len(returns) < MIN_RETURNS or returns.shape[1] == 0:
         return None
 
