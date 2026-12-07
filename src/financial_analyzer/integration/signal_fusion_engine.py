@@ -382,7 +382,7 @@ class SignalFusionEngine:
         """Facteur momentum 12-1 (validé OOS sur données réelles Alpaca).
 
         Rendement entre t-252 et t-21 séances, mappé dans [0, 1] par
-        0.5 + 0.5 * tanh(3 * mom) (même transformation que LiveTradingPipeline).
+        0.5 + 0.5 * tanh(3 * mom) (même transformation que l'ex-LiveTradingPipeline, archivé).
         S'abstient (None) si l'historique est insuffisant : jamais de proxy.
         """
         if self.source_weights.get('momentum_12_1', 0) <= 0:

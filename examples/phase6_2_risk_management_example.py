@@ -260,7 +260,7 @@ def main():
     print("\nNext Steps:")
     print("  → Phase 6.3: Live Pipeline Integration")
     print("  → OrderManager: Unified order management")
-    print("  → LiveTradingPipeline: End-to-end live trading")
+    print("  → scripts/professional_analysis_daemon.py: End-to-end live trading")
 
 
 if __name__ == '__main__':
