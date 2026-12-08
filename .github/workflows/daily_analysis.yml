@@ -113,5 +113,6 @@ jobs:
             daily_master_result.csv
             daily_master_summary.json
             logs/*.log
+            reports/*.html
           retention-days: 30
           if-no-files-found: warn

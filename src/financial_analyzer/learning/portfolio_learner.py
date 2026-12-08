@@ -293,15 +293,21 @@ class PortfolioLearner:
         equity = float(account.get('equity', 0))
         cash = float(account.get('cash', 0))
         
-        # Calcul P&L
-        # Note: Alpaca Paper fournit last_equity, on calcule delta
-        last_equity = float(account.get('last_equity', equity))
-        day_pnl = equity - last_equity
-        
-        # Total P&L = equity - initial_cash (approximation)
-        # Pour Paper: equity_start ≈ 100K
-        initial_equity = 100000.0 if self.mode == 'paper' else equity
-        total_pnl = equity - initial_equity
+        # P&L du jour : equity - equity de la clôture précédente (Alpaca).
+        last_equity = account.get('last_equity')
+        day_pnl = equity - float(last_equity) if last_equity is not None else float('nan')
+
+        # P&L total : equity - capital de départ réel (premier point de
+        # l'historique complet du compte), et non plus 100 000 $ supposés.
+        total_pnl = float('nan')
+        try:
+            from financial_analyzer.daily.report import account_equity_series
+            full = account_equity_series(
+                self.adapter.api.get_portfolio_history(period='all', timeframe='1D'))
+            if not full.empty:
+                total_pnl = equity - float(full.iloc[0])
+        except Exception as e:
+            logger.warning(f"Capital de départ indisponible : {e}")
         
         positions_data = []
         for pos in positions:
@@ -327,66 +333,31 @@ class PortfolioLearner:
     
     def _get_portfolio_history(self) -> pd.DataFrame:
         """
-        Récupère historique portfolio (equity curve).
-        
+        Historique réel de l'equity du compte (``get_portfolio_history`` d'Alpaca).
+
+        Remplace l'ancienne reconstruction à partir des fills, qui recopiait
+        l'equity du jour sur chaque fill (rendements toujours nuls) et dont
+        l'appel échouait (``page_size=500`` alors que le maximum est 100).
+
         Returns:
-            DataFrame avec colonnes: timestamp, equity, returns
+            DataFrame indexé par date, colonnes ``equity`` et ``returns``.
         """
         try:
-            # Alpaca fournit portfolio_history
-            end = datetime.now()
-            start = end - timedelta(days=self.lookback_days)
-            
-            # Note: Alpaca Paper API fournit get_portfolio_history()
-            # Format: timeframe='1D', period='1M', etc.
-            # Pour éviter dépendance API spécifique, on construit depuis positions
-            
-            # Workaround: Récupérer account activities
-            activities = self.adapter.api.get_activities(
-                activity_types='FILL',
-                date=start.strftime('%Y-%m-%d'),
-                page_size=500
-            )
-            
-            if not activities:
-                logger.warning("No activities found in lookback period")
+            from financial_analyzer.daily.report import account_equity_series
+
+            period = f"{max(int(np.ceil(self.lookback_days / 7)), 1)}W"
+            history = self.adapter.api.get_portfolio_history(period=period, timeframe='1D')
+            equity = account_equity_series(history)
+            if len(equity) < 2:
+                logger.warning("Historique d'equity insuffisant (%d points)", len(equity))
                 return pd.DataFrame()
-            
-            # Construire historique depuis fills
-            history = []
-            cumulative_equity = float(self.adapter.get_account().get('equity', 0))
-            
-            for activity in reversed(activities):  # Plus ancien au plus récent
-                fill_time = pd.to_datetime(activity.transaction_time)
-                fill_price = float(activity.price)
-                fill_qty = float(activity.qty)
-                side = activity.side
-                
-                # Impact sur equity (approximation)
-                pnl = 0.0  # Simplifié
-                
-                history.append({
-                    'timestamp': fill_time,
-                    'equity': cumulative_equity,
-                    'returns': 0.0  # Calculé après
-                })
-            
-            if not history:
-                return pd.DataFrame()
-            
-            df = pd.DataFrame(history)
-            df = df.set_index('timestamp').sort_index()
-            
-            # Calculer returns
+            df = pd.DataFrame({'equity': equity})
             df['returns'] = df['equity'].pct_change()
-            df = df.dropna()
-            
-            return df
-            
+            return df.dropna()
         except Exception as e:
             logger.error(f"Failed to get portfolio history: {e}")
             return pd.DataFrame()
-    
+
     def _calculate_professional_metrics(self, history_df: pd.DataFrame) -> Dict[str, float]:
         """
         Calcule métriques professionnelles académiques.

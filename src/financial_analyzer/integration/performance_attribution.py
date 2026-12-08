@@ -740,5 +740,39 @@ class PerformanceAttributor:
         return timing_effect
 
 
+    def attribute_selection_allocation(
+        self,
+        portfolio_returns: pd.Series,
+        selection_equal_weight_returns: pd.Series,
+        benchmark_returns: pd.Series,
+        periods_per_year: int = 252,
+    ) -> Dict[str, float]:
+        """Décomposition (type Brinson) de l'écart avec la référence, annualisée.
+
+        Pour la stratégie du daemon (sélection momentum puis pondération
+        optimale) :
+
+        - sélection  = mêmes titres à poids égaux − référence ;
+        - allocation = portefeuille optimal − mêmes titres à poids égaux ;
+        - écart total = sélection + allocation (identité exacte, pas de résidu).
+
+        ``attribute_returns`` (sentiment / technique / timing) ne s'applique
+        pas à cette stratégie : ces sources ont un poids nul depuis la
+        validation de décembre 2026.
+        """
+        idx = portfolio_returns.dropna().index
+        p = portfolio_returns.reindex(idx)
+        s = selection_equal_weight_returns.reindex(idx)
+        b = benchmark_returns.reindex(idx)
+        if s.isna().any() or b.isna().any():
+            raise ValueError("séries non alignées : dates manquantes dans la sélection ou la référence")
+        ann = lambda x: float(x.mean() * periods_per_year)
+        return {
+            "excess_total": ann(p - b),
+            "selection_effect": ann(s - b),
+            "allocation_effect": ann(p - s),
+        }
+
+
 # Module exports
 __all__ = ['PerformanceAttributor', 'AttributionResult', 'AttributionMethod']
