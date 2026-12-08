@@ -241,6 +241,7 @@ def run_daily_preanalysis(
                 baseline_sharpe=1.5,  # From rl_long training
                 threshold=0.5,
             )
+            drift_result.setdefault("checked", True)
             result["drift_check"] = drift_result
             
             if drift_result["drift_detected"]:
@@ -250,6 +251,13 @@ def run_daily_preanalysis(
                 )
         else:
             logger.warning(f"Model not found at {model_path}, skipping drift check")
+            # Explicit "not checked" result rather than None, so callers can
+            # tell "no drift" apart from "drift never evaluated".
+            result["drift_check"] = {
+                "drift_detected": False,
+                "checked": False,
+                "reason": f"model_not_found: {model_path}",
+            }
     
     # Analyze options market if enabled
     if analyze_options:
@@ -272,7 +280,7 @@ def run_daily_preanalysis(
     logger.info(
         f"✅ Preanalysis complete: {len(symbols)} symbols, "
         f"rewards={len(rewards)}, "
-        f"drift_detected={result['drift_check']['drift_detected'] if result['drift_check'] else 'N/A'}, "
+        f"drift_detected={result['drift_check']['drift_detected'] if (result['drift_check'] or {}).get('checked') else 'N/A'}, "
         f"options_analyzed={sum(1 for v in (result['options_analysis'] or {}).values() if v)}"
     )
     return result

@@ -112,9 +112,14 @@ class TradingJournal:
                 out.append(json.loads(line))
         return out
 
-    def orders(self) -> list[dict[str, Any]]:
-        """Relit uniquement les événements d'ordre."""
-        return [r for r in self.read() if r.get("kind") == "order"]
+    def orders(self, since: datetime | None = None) -> list[dict[str, Any]]:
+        """Relit uniquement les événements d'ordre (depuis ``since`` si donné, UTC)."""
+        out = [r for r in self.read() if r.get("kind") == "order"]
+        if since is not None:
+            if since.tzinfo is None:
+                since = since.replace(tzinfo=timezone.utc)
+            out = [r for r in out if "ts" in r and datetime.fromisoformat(r["ts"]) >= since]
+        return out
 
     def snapshots(self) -> list[dict[str, Any]]:
         """Relit uniquement les snapshots de compte."""

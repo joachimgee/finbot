@@ -23,11 +23,14 @@ Date: 2025-01-20
 import os
 import sys
 import argparse
+import logging
 import time
 import signal
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
+
+logger = logging.getLogger("finbot.daemon")
 
 # Setup path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -80,7 +83,10 @@ def run_professional_analysis(
     risk_level: str = 'medium-high',
     sectors: str = 'all',
     weighting: str = 'ic-weighted',
-    output: str = None
+    output: str = None,
+    allocation: str = 'optimal',
+    universe: str = 'validated',
+    dry_run: bool = False,
 ) -> bool:
     """
     Exécute professional_analysis.py + pré-analyse (drift + options) + optimisation portefeuille.
@@ -93,6 +99,16 @@ def run_professional_analysis(
     from financial_analyzer.preanalysis.daily_preanalysis import run_daily_preanalysis
     from financial_analyzer.integration.signal_fusion_engine import SignalFusionEngine
     from financial_analyzer.learning.portfolio_learner import PortfolioLearner
+    from financial_analyzer.daily import (
+        review_positions, count_decisions, merge_fused_score,
+        target_position_count, rank_candidates, buy_budget, max_position_value,
+        liquid_symbols, select_target,
+        plan_buy_orders, submit_planned_orders, close_order_for_position,
+        fit_orders_to_budget, optimal_target_weights,
+    )
+    from financial_analyzer.daily.universe import us_equity_universe
+    from financial_analyzer.daily.allocation import DEFAULT_CASH_RESERVE
+    from financial_analyzer.portfolio.signal_allocation import allocate, score_to_signal
     from financedatabase import Equities
     import pandas as pd
     import numpy as np
@@ -186,6 +202,9 @@ Configuration :
   ⚖️  Risque       : {risk_level}
   🏭 Secteurs     : {sectors}
   📐 Pondération  : {weighting}
+  ⚖️  Allocation   : {allocation}
+  🌍 Univers      : {universe}
+  🧪 Dry-run      : {'OUI (aucun ordre soumis)' if dry_run else 'non'}
   💾 Output       : {output or 'professional_analysis_daemon.csv'}
     """)
     
@@ -211,221 +230,123 @@ Configuration :
         print(f"  💰 Equity totale: ${portfolio_equity:,.2f}")
         print(f"  📊 Positions actuelles: {len(current_positions)}")
         
-        portfolio_decisions = {}  # symbol -> 'SELL' / 'HOLD' / 'BUY_MORE'
-        
-        if current_positions:
-            print(f"\n  🔍 Analyse de {len(current_positions)} positions...")
-            
-            # OPTIMISATION: Récupérer TOUTES les bars en une seule requête batch
-            symbols_to_analyze = [pos['symbol'] for pos in current_positions]
-            start_date = datetime.now() - timedelta(days=90)
-            end_date = datetime.now()
-            
-            # Batch get_bars pour tous les symboles en parallèle
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-            bars_cache = {}
-            
-            def fetch_bars(symbol):
-                try:
-                    bars = adapter.get_bars(
-                        symbol=symbol,
-                        start=start_date,
-                        end=end_date,
-                        timeframe='1Day'
-                    )
-                    return symbol, bars
-                except Exception as e:
-                    return symbol, None
-            
-            print(f"    📥 Récupération parallèle des données pour {len(symbols_to_analyze)} symboles...")
-            with ThreadPoolExecutor(max_workers=10) as executor:
-                futures = {executor.submit(fetch_bars, sym): sym for sym in symbols_to_analyze}
-                for future in as_completed(futures):
-                    sym, bars = future.result()
-                    if bars is not None:
-                        bars_cache[sym] = bars
-            
-            print(f"    ✅ Données récupérées pour {len(bars_cache)}/{len(symbols_to_analyze)} symboles")
-            
-            # Analyser chaque position avec les bars en cache
-            for pos in current_positions:
-                sym = pos['symbol']
-                qty = float(pos['qty'])
-                market_value = float(pos['market_value'])
-                unrealized_pl = float(pos.get('unrealized_pl', 0))
-                unrealized_plpc = float(pos.get('unrealized_plpc', 0))
-                
-                print(f"    • {sym}: {qty:.2f} shares, ${market_value:,.2f} ({unrealized_plpc:+.2%})")
-                
-                # Décision basée sur P&L et analyse technique rapide
-                try:
-                    # Utiliser bars du cache
-                    bars = bars_cache.get(sym)
-                    
-                    if bars is not None and len(bars) >= 20:
-                        closes = bars['close'].values
-                        current_price = closes[-1]
-                        sma_20 = closes[-20:].mean()
-                        sma_50 = closes[-50:].mean() if len(closes) >= 50 else sma_20
-                        
-                        # Critères de décision - SÉVÈRES
-                        decision = 'HOLD'
-                        reasons = []
-                        
-                        # SELL AGRESSIF : toute perte > 8%
-                        if unrealized_plpc < -0.08:
-                            decision = 'SELL'
-                            reasons.append(f"Stop loss {unrealized_plpc:.1%}")
-                        
-                        # SELL si perte > 5% ET prix sous SMA20 (tendance baissière)
-                        elif unrealized_plpc < -0.05 and current_price < sma_20:
-                            decision = 'SELL'
-                            reasons.append(f"Perte {unrealized_plpc:.1%} + tendance baissière (prix < SMA20)")
-                        
-                        # SELL si perte > 3% ET prix sous SMA50 (tendance très baissière)
-                        elif unrealized_plpc < -0.03 and current_price < sma_50:
-                            decision = 'SELL'
-                            reasons.append(f"Perte {unrealized_plpc:.1%} + fort signal baissier (prix < SMA50)")
-                        
-                        # BUY_MORE si gain > 5% ET tendance haussière (SMA20 > SMA50)
-                        elif unrealized_plpc > 0.05 and sma_20 > sma_50 and current_price > sma_20:
-                            decision = 'BUY_MORE'
-                            reasons.append(f"Gain {unrealized_plpc:.1%} + tendance haussière")
-                        
-                        # HOLD sinon
-                        else:
-                            if abs(unrealized_plpc) < 0.05:
-                                reasons.append("Position stable")
-                            else:
-                                reasons.append(f"P&L {unrealized_plpc:+.1%}")
-                        
-                        portfolio_decisions[sym] = {
-                            'decision': decision,
-                            'reasons': reasons,
-                            'unrealized_plpc': unrealized_plpc,
-                            'market_value': market_value,
-                            'current_price': current_price,
-                            'sma_20': sma_20,
-                            'sma_50': sma_50
-                        }
-                        
-                        emoji = '🔴' if decision == 'SELL' else '🟢' if decision == 'BUY_MORE' else '🟡'
-                        print(f"      {emoji} {decision}: {', '.join(reasons)}")
-                    
-                    else:
-                        portfolio_decisions[sym] = {'decision': 'HOLD', 'reasons': ['Pas assez de données']}
-                        print(f"      🟡 HOLD: Pas assez de données")
-                
-                except Exception as e:
-                    portfolio_decisions[sym] = {'decision': 'HOLD', 'reasons': [f'Erreur: {e}']}
-                    print(f"      ⚠️ Erreur analyse: {e}")
-            
-            # Résumé des décisions
-            sell_count = sum(1 for d in portfolio_decisions.values() if d['decision'] == 'SELL')
-            hold_count = sum(1 for d in portfolio_decisions.values() if d['decision'] == 'HOLD')
-            buy_more_count = sum(1 for d in portfolio_decisions.values() if d['decision'] == 'BUY_MORE')
-            
-            print(f"\n  📋 DÉCISIONS PORTFOLIO:")
-            print(f"    🔴 SELL: {sell_count} positions")
-            print(f"    🟡 HOLD: {hold_count} positions")
-            print(f"    🟢 BUY_MORE: {buy_more_count} positions")
-        else:
+        # Les décisions (rotation) sont prises à l'étape 10, une fois les scores
+        # connus : voir financial_analyzer.daily.position_review.
+        portfolio_decisions = {}
+        for pos in current_positions:
+            print(f"    • {pos['symbol']}: {float(pos['qty']):.2f} shares, "
+                  f"${float(pos['market_value']):,.2f} ({float(pos.get('unrealized_plpc', 0)):+.2%})")
+        if not current_positions:
             print(f"  ℹ️  Portfolio vide - démarrage nouvelle allocation")
         
         adapter.disconnect()
         
-        # 1. Sélection univers global (12K tickers)
-        print(f"\n🌍 Sélection univers...")
-        eq = Equities()
-        all_symbols = []
+        held_syms = [p['symbol'] for p in current_positions]
+        if universe == 'validated':
+            # Univers de la validation : actions US des grandes places (hors ETF,
+            # fonds), puis top 500 liquidité après récupération des cours.
+            print(f"\n🌍 Univers validé (actions US Alpaca, hors ETF/fonds)...")
+            adapter = AlpacaAdapter.from_env(mode='paper')
+            adapter.connect()
+            tickers = us_equity_universe(adapter.api)
+            print(f"✅ {len(tickers):,} actions éligibles avant filtre de liquidité")
+        else:
+            # 1. Sélection univers global (12K tickers)
+            print(f"\n🌍 Sélection univers...")
+            eq = Equities()
+            all_symbols = []
         
-        # Première passe : collecter TOUS les symboles disponibles
-        if regions:
-            for region in regions:
-                print(f"  • Scan {region}...")
-                if sectors == 'all':
-                    df = eq.search(country=region)
-                else:
-                    df = eq.search(country=region, sector=sectors.title())
+            # Première passe : collecter TOUS les symboles disponibles
+            if regions:
+                for region in regions:
+                    print(f"  • Scan {region}...")
+                    if sectors == 'all':
+                        df = eq.search(country=region)
+                    else:
+                        df = eq.search(country=region, sector=sectors.title())
 
+                    if df is not None and not df.empty:
+                        for sym in df.index:
+                            if isinstance(sym, str) and '.' not in sym and sym.count('-') <= 1 and len(sym) <= 6:
+                                all_symbols.append(sym)
+            else:
+                # Global
+                print("  • Scan toutes régions...")
+                if sectors == 'all':
+                    df = eq.search()
+                else:
+                    df = eq.search(sector=sectors.title())
+            
                 if df is not None and not df.empty:
-                    for sym in df.index:
+                    for idx, sym in enumerate(df.index):
                         if isinstance(sym, str) and '.' not in sym and sym.count('-') <= 1 and len(sym) <= 6:
                             all_symbols.append(sym)
-        else:
-            # Global
-            print("  • Scan toutes régions...")
-            if sectors == 'all':
-                df = eq.search()
-            else:
-                df = eq.search(sector=sectors.title())
-            
-            if df is not None and not df.empty:
-                for idx, sym in enumerate(df.index):
-                    if isinstance(sym, str) and '.' not in sym and sym.count('-') <= 1 and len(sym) <= 6:
-                        all_symbols.append(sym)
-                        if (idx + 1) % 10000 == 0:
-                            print(f"    ↳ Progress scan: {idx+1} lignes scannées, {len(all_symbols)} symboles valides")
+                            if (idx + 1) % 10000 == 0:
+                                print(f"    ↳ Progress scan: {idx+1} lignes scannées, {len(all_symbols)} symboles valides")
         
-        if not all_symbols:
-            print("❌ Aucun symbole trouvé")
-            return False
+            if not all_symbols:
+                print("❌ Aucun symbole trouvé")
+                return False
         
-        print(f"✅ {len(all_symbols):,} symboles disponibles au total")
+            print(f"✅ {len(all_symbols):,} symboles disponibles au total")
         
-        # Randomiser AVANT de sélectionner (élimine le biais alphabétique)
-        print(f"🎲 Randomisation (seed basée sur date du jour)...")
-        all_symbols = shuffle_universe(all_symbols, seed=None)
+            # Randomiser AVANT de sélectionner (élimine le biais alphabétique)
+            print(f"🎲 Randomisation (seed basée sur date du jour)...")
+            all_symbols = shuffle_universe(all_symbols, seed=None)
         
-        # Prendre les N premiers après randomisation
-        symbols = all_symbols[:limit]
-        print(f"✅ {len(symbols):,} symboles sélectionnés aléatoirement")
+            # Prendre les N premiers après randomisation
+            symbols = all_symbols[:limit]
+            print(f"✅ {len(symbols):,} symboles sélectionnés aléatoirement")
         
-        # 2. Filtre Alpaca tradable (robuste, batch + timeout)
-        print(f"\n🔍 Filtrage symboles tradables sur Alpaca...")
-        adapter = AlpacaAdapter.from_env(mode='paper')
-        adapter.connect()
+            # 2. Filtre Alpaca tradable (robuste, batch + timeout)
+            print(f"\n🔍 Filtrage symboles tradables sur Alpaca...")
+            adapter = AlpacaAdapter.from_env(mode='paper')
+            adapter.connect()
 
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        import threading
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            import threading
 
-        candidate_syms = symbols[:min(len(symbols), limit)]
-        tradable = []
-        checked = 0
-        lock = threading.Lock()
+            candidate_syms = symbols[:min(len(symbols), limit)]
+            tradable = []
+            checked = 0
+            lock = threading.Lock()
 
-        def check_asset(sym: str):
-            try:
-                asset = adapter.api.get_asset(sym)
-                return sym if getattr(asset, 'tradable', False) and getattr(asset, 'status', '') == 'active' else None
-            except Exception:
-                return None
-
-        # Bounded concurrency to avoid rate limits; per-call timeout
-        max_workers = 8
-        progress_every = 500
-        futures = []
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            for sym in candidate_syms:
-                futures.append(executor.submit(check_asset, sym))
-            for i, fut in enumerate(as_completed(futures)):
+            def check_asset(sym: str):
                 try:
-                    res = fut.result(timeout=5)
-                    with lock:
-                        checked += 1
-                        if res:
-                            tradable.append(res)
-                        if checked % progress_every == 0:
-                            print(f"  ↳ Filtrage Alpaca: {checked} examinés, {len(tradable)} tradables")
+                    asset = adapter.api.get_asset(sym)
+                    return sym if getattr(asset, 'tradable', False) and getattr(asset, 'status', '') == 'active' else None
                 except Exception:
-                    with lock:
-                        checked += 1
-                        if checked % progress_every == 0:
-                            print(f"  ↳ Filtrage Alpaca: {checked} examinés, {len(tradable)} tradables")
+                    return None
 
-        print(f"✅ {len(tradable)} symboles tradables")
-        tickers = tradable[:limit]
+            # Bounded concurrency to avoid rate limits; per-call timeout
+            max_workers = 8
+            progress_every = 500
+            futures = []
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                for sym in candidate_syms:
+                    futures.append(executor.submit(check_asset, sym))
+                for i, fut in enumerate(as_completed(futures)):
+                    try:
+                        res = fut.result(timeout=5)
+                        with lock:
+                            checked += 1
+                            if res:
+                                tradable.append(res)
+                            if checked % progress_every == 0:
+                                print(f"  ↳ Filtrage Alpaca: {checked} examinés, {len(tradable)} tradables")
+                    except Exception:
+                        with lock:
+                            checked += 1
+                            if checked % progress_every == 0:
+                                print(f"  ↳ Filtrage Alpaca: {checked} examinés, {len(tradable)} tradables")
+
+            print(f"✅ {len(tradable)} symboles tradables")
+            tickers = tradable[:limit]
         
+        # Les titres détenus sont toujours chargés : sans cours, la rotation ne
+        # pourrait pas les vendre (position_review les conserverait).
+        tickers = list(dict.fromkeys(list(tickers) + held_syms))
+
         # 3. Récupération prix
         print(f"\n📥 Récupération historique {days} jours...")
         end = datetime.now()
@@ -452,6 +373,13 @@ Configuration :
                         failed.append(sym)
         
         print(f"✅ {len(bars_dict)} symboles avec données prix")
+        priced_symbols = {sym for sym, df in bars_dict.items() if df is not None and not df.empty}
+        if universe == 'validated':
+            # Top 500 liquidité dès maintenant : le scoring ne porte que sur
+            # l'univers de validation (et va beaucoup plus vite).
+            _liquid = set(liquid_symbols(bars_dict))
+            bars_dict = {sym: df for sym, df in bars_dict.items() if sym in _liquid}
+            print(f"✅ Univers validé : {len(bars_dict)} titres les plus liquides (prix >= 5 $)")
         
         # 4. Build prices DataFrame
         prices = build_prices_frame(bars_dict)
@@ -512,9 +440,12 @@ Configuration :
             )
             
             # Extraire drift flag
-            if 'drift_check' in preanalysis_result:
-                drift_flag = preanalysis_result['drift_check'].get('drift_detected', False)
+            drift_check = preanalysis_result.get('drift_check') or {}
+            if drift_check.get('checked', bool(drift_check)):
+                drift_flag = bool(drift_check.get('drift_detected', False))
                 print(f"     ✅ Drift détecté: {drift_flag}")
+            else:
+                print(f"     ⚠️ Drift NON vérifié: {drift_check.get('reason', 'drift check désactivé')}")
             
             if 'recommendations' in preanalysis_result:
                 print(f"     ✅ Recommandations: {len(preanalysis_result['recommendations'])}")
@@ -558,21 +489,16 @@ Configuration :
 
         # 6. Calcul scores professionnels (300+ facteurs) + FUSION MULTI-SOURCES
         print(f"\n🧠 Calcul scores professionnels (~300+ facteurs par symbole)...")
-        print(f"🔗 Fusion signaux multi-sources: Technical + Fundamental + Sentiment + ML + RL")
+        print(f"🔗 Fusion signaux multi-sources: Momentum 12-1 + Technical + Sentiment")
         
         # Initialize fusion engine
         # Historique de performance (placeholder) pour reweighting evidence-based
         # Dans une version future, charger depuis stockage persistant.
         performance_history = None
         fusion_engine = SignalFusionEngine(
-            source_weights={
-                'technical': 0.20,
-                'fundamental': 0.25,
-                'sentiment': 0.15,
-                'ml_lstm': 0.20,
-                'ml_factor': 0.10,
-                'rl': 0.10,
-            },
+            # Sources réelles uniquement (les placeholders fundamental/ml_lstm/
+            # ml_factor/rl s'abstiennent) ; momentum 12-1 = facteur validé OOS.
+            source_weights=dict(SignalFusionEngine.DEFAULT_WEIGHTS),
             min_sources=2,
             fallback_mode=True,
             weighting_history=performance_history,
@@ -605,22 +531,10 @@ Configuration :
                 weighting_method=weighting
             )
             
-            # Merger avec signal fusionné si disponible
-            if symbol in fused_signals_df['symbol'].values:
+            # Merger avec signal fusionné si disponible (70 % fusionné / 30 % pro)
+            if not fused_signals_df.empty and symbol in fused_signals_df['symbol'].values:
                 fused_row = fused_signals_df[fused_signals_df['symbol'] == symbol].iloc[0]
-                signal_data['fused_score'] = fused_row['composite_score']
-                signal_data['fused_confidence'] = fused_row['confidence']
-                # Copier sous-scores des sources
-                for source in ['technical', 'fundamental', 'sentiment', 'ml_lstm', 'ml_factor', 'rl']:
-                    if f'{source}_score' in fused_row:
-                        signal_data[f'{source}_score'] = fused_row[f'{source}_score']
-                    if f'{source}_confidence' in fused_row:
-                        signal_data[f'{source}_confidence'] = fused_row[f'{source}_confidence']
-                
-                # Combiner composite_score original avec fused_score (70% fused, 30% original)
-                original_score = signal_data.get('composite_score', 0.5)
-                fused_score = signal_data.get('fused_score', 0.5)
-                signal_data['composite_score'] = 0.7 * fused_score + 0.3 * original_score
+                merge_fused_score(signal_data, fused_row, fusion_engine.source_weights)
             
             signals.append(signal_data)
         
@@ -632,8 +546,18 @@ Configuration :
             print(f"   Fused score moyen: {signals_df['fused_score'].mean():.3f}")
             print(f"   Fused confidence moyenne: {signals_df['fused_confidence'].mean():.3f}")
         
-        # 7. Sélection top
-        top_syms = signals_df.nlargest(top, 'composite_score')['symbol'].tolist()
+        # 7. Univers éligible = conditions de la validation (docs/research/VALIDATION_2026-12.md) :
+        #    signal momentum 12-1 disponible ET parmi les 500 titres les plus liquides (prix >= 5 $).
+        #    Un titre sans signal validé n'est jamais classé sur le score professionnel seul.
+        liquid = set(liquid_symbols(bars_dict))
+        has_signal = signals_df['fused_score'].notna() if 'fused_score' in signals_df.columns \
+            else pd.Series(False, index=signals_df.index)
+        eligible_df = signals_df[has_signal & signals_df['symbol'].isin(liquid)]
+        print(f"\n✅ Univers éligible: {len(eligible_df)} titres "
+              f"(signal momentum + top {len(liquid)} liquidité)")
+
+        # Sélection top (reporting + candidats)
+        top_syms = eligible_df.nlargest(top, 'composite_score')['symbol'].tolist()
         print(f"\n🎯 Top {len(top_syms)} sélectionnés")
         
         # 8. OPTIMISATION & MODULES COMPLÉMENTAIRES (TOUS ACTIVÉS)
@@ -898,7 +822,8 @@ Configuration :
         )
         # Persistent execution journal (order audit trail + account snapshots for
         # P&L / reconciliation). Every order routed through the gateway is recorded.
-        _journal = TradingJournal(f"logs/execution_journal_{datetime.now().strftime('%Y%m')}.jsonl")
+        _journal_kind = 'execution_journal_dryrun' if dry_run else 'execution_journal'
+        _journal = TradingJournal(f"logs/{_journal_kind}_{datetime.now().strftime('%Y%m')}.jsonl")
         # Manifeste de reproductibilité : commit git + versions + mode de ce run.
         _journal.record_manifest(build_run_manifest(mode=adapter.mode))
         _journal.record_snapshot(
@@ -909,171 +834,124 @@ Configuration :
             mode=adapter.mode,
         )
         gateway = OrderGateway(adapter, _risk_guard, journal=_journal)
+        # Début des ordres de ce run : la réconciliation ne compare que ceux-là
+        # (sinon tout l'historique du compte remonte en « inattendu »).
+        _orders_since = datetime.now(timezone.utc) - timedelta(seconds=60)  # marge d'horloge
 
-        # ÉTAPE 1: Exécuter les ordres SELL pour positions à liquider
-        if portfolio_decisions:
-            sell_positions = [sym for sym, dec in portfolio_decisions.items() if dec['decision'] == 'SELL']
-            
-            if sell_positions:
-                print(f"\n  🔴 EXÉCUTION ORDRES SELL ({len(sell_positions)} positions)...")
-                for sym in sell_positions:
-                    try:
-                        pos = adapter.api.get_position(sym)
-                        qty = float(pos.qty)
-                        order = gateway.submit(
-                            symbol=sym,
-                            qty=qty,
-                            side='sell',
-                            order_type='market',
-                        )
-                        print(f"    ✅ SELL {sym}: {qty} shares (ordre {order.get('order_id', 'N/A')})")
-                        print(f"       Raison: {', '.join(portfolio_decisions[sym]['reasons'])}")
-                    except Exception as e:
-                        print(f"    ❌ SELL {sym} échoué: {e}")
-            else:
-                print(f"\n  ℹ️  Aucune position à vendre")
-        
-        # ÉTAPE 2: Calculer nouvelles allocations (excluant positions HOLD et BUY_MORE)
-        print(f"\n  🔄 CALCUL NOUVELLES ALLOCATIONS...")
-        
+        # ÉTAPE 1: Nombre de positions visé et sélection cible
+        # (financial_analyzer.daily.allocation)
+        print(f"\n  📊 SÉLECTION CIBLE...")
         account = adapter.get_account()
         equity = float(account.get('equity', 0))
-        
-        # Exclure symboles déjà en HOLD ou BUY_MORE (on ne veut pas les racheter)
-        existing_symbols = set(portfolio_decisions.keys())
-        hold_symbols = {sym for sym, dec in portfolio_decisions.items() if dec['decision'] == 'HOLD'}
-        buy_more_symbols = {sym for sym, dec in portfolio_decisions.items() if dec['decision'] == 'BUY_MORE'}
-        
-        # Filtrer top_syms pour exclure les positions existantes (sauf BUY_MORE)
-        new_candidates = [sym for sym in top_syms if sym not in existing_symbols or sym in buy_more_symbols]
-        
-        # ALLOCATION ADAPTATIVE BASÉE SUR LE RISQUE ET LA QUALITÉ
-        print(f"\n  📊 CALCUL ALLOCATION ADAPTATIVE...")
-        
-        # Facteurs pour déterminer le nombre optimal de positions
-        current_positions = len(hold_symbols) + len(buy_more_symbols)
-        
-        # 1. Risk Score basé (inversement proportionnel au risque)
-        if risk_score < 40:
-            risk_factor = 1.5  # Faible risque actuel -> plus de positions
-        elif risk_score < 60:
-            risk_factor = 1.2
-        elif risk_score < 75:
-            risk_factor = 1.0
+        cash = float(account.get('cash', 0))
+        # Mode « optimal » (validé H6) : portefeuille au Sharpe ex-ante maximal,
+        # le nombre de lignes s'adapte à chaque analyse. Repli : 15 lignes
+        # équipondérées (H5) si l'optimisation n'a pas assez de données.
+        opt_weights = pd.Series(dtype=float)
+        if allocation == 'optimal':
+            elig_syms = [s for s in eligible_df['symbol'].unique() if s in prices.columns]
+            opt_weights = optimal_target_weights(prices[elig_syms])
+            if opt_weights.empty:
+                print("    ⚠️  Optimisation impossible : repli sur 15 lignes équipondérées")
+        if not opt_weights.empty:
+            target_syms = list(opt_weights.index)
+            optimal_total_positions = len(target_syms)
         else:
-            risk_factor = 0.7  # Risque élevé -> moins de positions
-        
-        # 2. Equity Factor (plus d'equity = plus de diversification possible)
-        if equity < 1000:
-            equity_factor = 0.5
-        elif equity < 5000:
-            equity_factor = 0.8
-        elif equity < 10000:
-            equity_factor = 1.0
+            optimal_total_positions = target_position_count()  # 15, validé H5
+            target_syms = select_target(eligible_df, optimal_total_positions)
+
+        # ÉTAPE 2: Rotation (règle validée, H4) : on vend ce qui est sorti de la
+        # cible et les shorts hérités ; on garde le reste. Plus de stop-loss/SMA.
+        held_positions = adapter.get_positions()
+        portfolio_decisions = review_positions(
+            held_positions, target_syms, priced_symbols,
+        )
+        counts = count_decisions(portfolio_decisions)
+        _rule = "portefeuille optimal H6" if not opt_weights.empty else "repli H5"
+        print(f"    • Cible: {len(target_syms)} positions ({_rule})")
+        print(f"    • Positions détenues: {len(held_positions)} — 🔴 SELL {counts['SELL']} / 🟡 HOLD {counts['HOLD']}")
+
+        sell_positions = [sym for sym, dec in portfolio_decisions.items() if dec['decision'] == 'SELL']
+        closing_submitted = set()
+        if sell_positions:
+            print(f"\n  🔴 EXÉCUTION ORDRES DE CLÔTURE ({len(sell_positions)} positions)...")
+            for sym in sell_positions:
+                try:
+                    # Long -> SELL qty ; short -> BUY |qty| (couverture).
+                    close_side, close_qty = close_order_for_position(adapter.api.get_position(sym).qty)
+                    order = gateway.submit(
+                        symbol=sym, qty=close_qty, side=close_side, order_type='market', dry_run=dry_run,
+                    )
+                    if order.get('status') not in ('rejected', 'error'):
+                        closing_submitted.add(sym)
+                    label = 'BUY (couverture short)' if close_side == 'buy' else 'SELL'
+                    print(f"    ✅ {label} {sym}: {close_qty} shares (ordre {order.get('order_id', order.get('status', 'N/A'))})")
+                    print(f"       Raison: {', '.join(portfolio_decisions[sym]['reasons'])}")
+                except Exception as e:
+                    print(f"    ❌ Clôture {sym} échouée: {e}")
         else:
-            equity_factor = 1.2
-        
-        # 3. Confiance moyenne des signaux
-        avg_confidence = signals_df.nlargest(50, 'composite_score')['confidence'].mean()
-        if avg_confidence > 0.4:
-            confidence_factor = 1.3
-        elif avg_confidence > 0.3:
-            confidence_factor = 1.0
-        else:
-            confidence_factor = 0.8
-        
-        # 4. Calcul nombre optimal de nouvelles positions
-        # Base: 25-40 positions selon le profil de risque
-        base_target = {
-            'low': 40,
-            'medium': 30,
-            'medium-high': 25,
-            'high': 20
-        }.get(risk_level, 30)
-        
-        # Appliquer les facteurs
-        optimal_total_positions = int(base_target * risk_factor * equity_factor * confidence_factor)
-        
-        # Limiter entre 15 et 60 positions
-        optimal_total_positions = max(15, min(60, optimal_total_positions))
-        
-        # Nombre de nouvelles positions à ajouter
-        new_positions_needed = max(0, optimal_total_positions - current_positions)
-        
-        # Sélectionner les meilleurs candidats par score composite ET confiance
-        candidates_with_scores = []
-        for sym in new_candidates:
-            sym_data = signals_df[signals_df['symbol'] == sym]
-            if not sym_data.empty:
-                score = sym_data.iloc[0]['composite_score']
-                conf = sym_data.iloc[0]['confidence']
-                # Score combiné: 70% composite, 30% confiance
-                combined = score * 0.7 + conf * 0.3
-                candidates_with_scores.append((sym, combined, score, conf))
-        
-        # Trier par score combiné
-        candidates_with_scores.sort(key=lambda x: x[1], reverse=True)
-        
-        # Prendre le top N
-        best_candidates = [c[0] for c in candidates_with_scores[:new_positions_needed]]
-        
-        print(f"    • Equity totale: ${equity:,.2f}")
+            print(f"\n  ℹ️  Aucune position à clôturer")
+
+        kept = counts['HOLD']
+        new_positions_needed = max(0, optimal_total_positions - kept)
+        best_candidates = rank_candidates(eligible_df, target_syms, portfolio_decisions, new_positions_needed)
+        print(f"    • Equity totale: ${equity:,.2f} — cash: ${cash:,.2f}")
         print(f"    • Risk score: {risk_score:.1f}")
-        print(f"    • Confiance moyenne top 50: {avg_confidence:.2f}")
-        print(f"    • Positions actuelles: {current_positions}")
-        print(f"    • Positions HOLD à garder: {len(hold_symbols)}")
-        print(f"    • Positions BUY_MORE: {len(buy_more_symbols)}")
-        print(f"    • Target optimal: {optimal_total_positions} positions (risk_factor={risk_factor:.1f}, equity_factor={equity_factor:.1f}, conf_factor={confidence_factor:.1f})")
-        print(f"    • 🎯 Nouvelles positions à acheter: {len(best_candidates)} / {len(new_candidates)} candidats disponibles")
-        
-        # ÉTAPE 3: Soumettre ordres BUY pour TOUS les candidats
-        print(f"\n  🟢 SOUMISSION ORDRES BUY ({len(best_candidates)} positions)...")
-        
-        weight_per_position = 1.0 / len(best_candidates) if best_candidates else 0
-        cash_per_position = equity * weight_per_position
-        
-        print(f"    • Cash par position: ${cash_per_position:,.2f}")
-        
-        orders_submitted = 0
-        orders_failed = 0
-        
-        for symbol in best_candidates:  # Seulement les MEILLEURS
+        print(f"    • Positions conservées: {kept}")
+        print(f"    • 🎯 Positions à acheter: {len(best_candidates)}")
+
+        # ÉTAPE 3: Poids, budget et ordres d'achat
+        # Budget sans levier (cash, exposition brute) ; une ligne ne dépasse pas
+        # equity / nombre de positions visé.
+        # Exposition qui RESTERA après la rotation : les positions dont l'ordre de
+        # clôture est parti ne comptent plus (sinon, ordres en attente avant
+        # l'ouverture, le budget du run de transition tombait à ~6 k$ sur 97 k$).
+        # Une clôture refusée continue de compter : pas de sur-investissement.
+        positions_now = adapter.get_positions()
+        gross_exposure = sum(abs(float(p.get('market_value', 0) or 0))
+                             for p in positions_now if p['symbol'] not in closing_submitted)
+        budget = buy_budget(cash=cash, equity=equity, gross_exposure=gross_exposure)
+        position_cap = max_position_value(equity, optimal_total_positions)
+        scores = eligible_df.drop_duplicates('symbol').set_index('symbol')['composite_score']
+        candidate_signals = {sym: score_to_signal(scores[sym]) for sym in best_candidates}
+        if allocation == 'equal':
+            # Équipondération historique : tout candidat retenu reçoit un poids.
+            candidate_signals = {sym: max(sig, 1e-6) for sym, sig in candidate_signals.items()}
+        if not opt_weights.empty:
+            # Poids cibles sur toute la cible (y compris les lignes conservées,
+            # complétées si sous-pondérées) ; les achats sont ensuite ramenés
+            # au cash disponible. Les lignes surpondérées ne sont pas allégées.
+            weights = opt_weights.to_dict()
+        else:
+            weights = allocate(candidate_signals, prices=prices,
+                               method='equal' if allocation == 'optimal' else allocation)
+        print(f"    • Allocation: {allocation} — budget ${budget:,.2f} sur {len(weights)} positions")
+
+        last_prices = {}
+        for sym in weights:
             try:
-                # Get current price
-                last_bars = adapter.get_bars(symbol, datetime.now() - timedelta(days=5), datetime.now(), timeframe='1Day')
-                if last_bars.empty:
-                    continue
-                
-                price = last_bars['close'].iloc[-1]
-                qty = int(cash_per_position / price)
-                
-                if qty > 0:
-                    # Check position exists
-                    try:
-                        pos = adapter.api.get_position(symbol)
-                        current_qty = int(pos.qty)
-                    except:
-                        current_qty = 0
-                    
-                    delta = qty - current_qty
-                    
-                    if abs(delta) > 0:
-                        if delta > 0:
-                            # Buy
-                            order = gateway.submit(symbol, abs(delta), 'buy', price=float(price), order_type='market')
-                            if order:
-                                orders_submitted += 1
-                                print(f"  ✅ BUY {symbol}: {abs(delta)} shares @ ${price:.2f}")
-                        else:
-                            # Sell
-                            order = gateway.submit(symbol, abs(delta), 'sell', price=float(price), order_type='market')
-                            if order:
-                                orders_submitted += 1
-                                print(f"  ✅ SELL {symbol}: {abs(delta)} shares @ ${price:.2f}")
+                last_bars = adapter.get_bars(sym, datetime.now() - timedelta(days=5), datetime.now(), timeframe='1Day')
+                if not last_bars.empty:
+                    last_prices[sym] = float(last_bars['close'].iloc[-1])
             except Exception as e:
-                orders_failed += 1
-                print(f"  ❌ {symbol}: {e}")
-        
+                print(f"  ⚠️ Prix indisponible pour {sym}: {e}")
+        current_qty = {
+            p['symbol']: float(p['qty']) for p in positions_now if p['symbol'] in weights
+        }
+        print(f"    • Exposition brute: ${gross_exposure:,.2f} — plafond par ligne: ${position_cap:,.2f}")
+        if not opt_weights.empty:
+            invest = equity * (1 - DEFAULT_CASH_RESERVE)
+            planned = fit_orders_to_budget(
+                plan_buy_orders(weights, invest, last_prices, current_qty), budget,
+            )
+        else:
+            planned = plan_buy_orders(
+                weights, budget, last_prices, current_qty, max_position_value=position_cap,
+            )
+
+        print(f"\n  🟢 SOUMISSION ORDRES BUY ({len(planned)} ordres){' [DRY-RUN]' if dry_run else ''}...")
+        orders_submitted, orders_failed = submit_planned_orders(gateway, planned, dry_run=dry_run)
+
         print(f"\n✅ Ordres soumis: {orders_submitted}, Échecs: {orders_failed}")
         if drift_flag:
             print("⚠️  DRIFT MODEL SIGNALÉ PAR PRÉ-ANALYSE - RETRAIN RECOMMANDÉ")
@@ -1084,8 +962,8 @@ Configuration :
         # journalisé et alerté.
         try:
             from financial_analyzer.trading.reconciliation import reconcile_orders
-            _broker_orders = adapter.get_orders(status='all', limit=200) or []
-            _recon = reconcile_orders(_journal.orders(), _broker_orders)
+            _broker_orders = adapter.get_orders(status='all', limit=500, after=_orders_since) or []
+            _recon = reconcile_orders(_journal.orders(since=_orders_since), _broker_orders)
             _journal.record_reconciliation(_recon.to_dict())
             if _recon.ok:
                 print(f"  ✅ {_recon.summary()}")
@@ -1129,8 +1007,8 @@ def main():
                         help='Nombre max de symboles (défaut: 12000)')
     parser.add_argument('--top', type=int, default=200,
                         help='Top N positions (défaut: 200)')
-    parser.add_argument('--days', type=int, default=365,
-                        help='Historique en jours (défaut: 365)')
+    parser.add_argument('--days', type=int, default=420,
+                        help='Historique en jours calendaires (défaut: 420, requis pour le momentum 12-1 = 252 séances)')
     parser.add_argument('--risk-level', type=str, default='medium-high',
                         choices=['low', 'medium', 'medium-high', 'high'],
                         help='Niveau de risque')
@@ -1145,6 +1023,18 @@ def main():
                         help='Régions: "global", "us", "eu", "asia", "americas", ou CSV')
     parser.add_argument('--schedule-time', type=str, default='09:35',
                         help='Heure exécution quotidienne (HH:MM)')
+    parser.add_argument('--allocation', type=str, default='optimal',
+                        choices=['optimal', 'equal', 'black_litterman'],
+                        help="optimal (défaut, validé H6) = Sharpe ex-ante max, nombre "
+                             "de lignes adaptatif ; equal = 15 lignes égales (H5) ; "
+                             "black_litterman = non retenu (H2)")
+    parser.add_argument('--universe', type=str, default='validated',
+                        choices=['validated', 'legacy'],
+                        help="validated (défaut) = actions US Alpaca hors ETF/fonds, top 500 "
+                             "liquidité, comme la validation ; legacy = tirage aléatoire "
+                             "financedatabase (--limit, --regions)")
+    parser.add_argument('--dry-run', action='store_true',
+                        help="Run complet (garde, risque, audit) SANS soumettre d'ordre")
     parser.add_argument('--once', action='store_true',
                         help='Exécution unique (pas de daemon)')
     
@@ -1164,7 +1054,10 @@ def main():
             risk_level=args.risk_level,
             sectors=args.sectors,
             weighting=args.weighting,
-            output=args.output
+            output=args.output,
+            allocation=args.allocation,
+            universe=args.universe,
+            dry_run=args.dry_run,
         )
         sys.exit(0 if success else 1)
     else:
@@ -1220,7 +1113,10 @@ Appuyez Ctrl+C pour arrêter proprement.
                     risk_level=args.risk_level,
                     sectors=args.sectors,
                     weighting=args.weighting,
-                    output=args.output
+                    output=args.output,
+                    allocation=args.allocation,
+                    universe=args.universe,
+                    dry_run=args.dry_run,
                 )
             except Exception as e:
                 print(f"\n❌ ERREUR durant exécution: {e}")

@@ -20,7 +20,7 @@ Modules existants utilisés (RÉUTILISATION):
 - pipeline/rl_trading_pipeline.py : RL agent training
 - pipeline/ml_trading_pipeline.py : ML predictions
 - sentiment/realtime_pipeline.py : Sentiment analysis
-- trading/live_trading_pipeline.py : Live execution
+- scripts/professional_analysis_daemon.py : Live execution (moteur unique)
 - trading/broker_adapter.py : Alpaca/IB integration
 - trading/risk_guard.py : Risk validation
 
@@ -420,8 +420,10 @@ class MasterOrchestrator:
             if not self.analysis_csv_path:
                 logger.info("No analysis CSV path provided – using empty decisions placeholder")
         
-        drift_detected = preanalysis_result.get('drift_check', {}).get('drift_detected', False)
-        drift_reason = preanalysis_result.get('drift_check', {}).get('reason', None)
+        # drift_check may be None (check disabled) or a "not checked" dict.
+        drift_check = preanalysis_result.get('drift_check') or {}
+        drift_detected = bool(drift_check.get('drift_detected', False))
+        drift_reason = drift_check.get('reason')
         
         logger.info(
             f"Pre-analysis complete: drift={drift_detected}, "
@@ -688,17 +690,19 @@ class MasterOrchestrator:
             ExecutionResult with execution details
         """
         # SAFETY: this execution path is NOT production-ready. It is unvalidated
-        # and redundant with LiveTradingPipeline: portfolio construction is fed
+        # and redundant with the daemon: portfolio construction is fed
         # synthetic random-walk prices (PITDataLoader) and has never been covered
         # by tests. Rather than let it silently place orders on garbage data, it
         # refuses any real submission and fails loudly. dry_run analysis is still
-        # allowed. Use LiveTradingPipeline for real order execution.
+        # allowed. The daemon (scripts/professional_analysis_daemon.py) is the
+        # single engine that submits real orders.
         if not dry_run:
             raise NotImplementedError(
                 "MasterOrchestrator order execution is disabled: this path is "
                 "unvalidated (synthetic prices, no tests) and redundant with "
-                "LiveTradingPipeline. Use LiveTradingPipeline to submit real "
-                "orders, or call this analysis with dry_run=True."
+                "the daemon (scripts/professional_analysis_daemon.py), the "
+                "single engine that submits real orders. Call this analysis "
+                "with dry_run=True."
             )
 
         from financial_analyzer.trading.alpaca_adapter import AlpacaAdapter

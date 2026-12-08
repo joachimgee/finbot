@@ -1,7 +1,8 @@
 """
 Trading module for live and paper trading.
 
-Provides broker adapters, order management, risk guards, and live pipeline integration.
+Provides broker adapters, the audited order gateway, risk guards, journal and
+reconciliation. The single decision engine is scripts/professional_analysis_daemon.py.
 """
 
 from financial_analyzer.trading.broker_adapter import (
@@ -18,11 +19,6 @@ from financial_analyzer.trading.risk_guard import (
     RiskLimitExceeded,
     CircuitBreakerTriggered,
     InvalidOrderError
-)
-from financial_analyzer.trading.live_trading_pipeline import (
-    LiveTradingPipeline,
-    TradingSchedule,
-    create_demo_pipeline
 )
 from financial_analyzer.trading.order_gateway import OrderGateway
 from financial_analyzer.trading.journal import TradingJournal
@@ -51,9 +47,6 @@ __all__ = [
     'RiskLimitExceeded',
     'CircuitBreakerTriggered',
     'InvalidOrderError',
-    'LiveTradingPipeline',
-    'TradingSchedule',
-    'create_demo_pipeline',
     'OrderGateway',
     'TradingJournal',
     'ReconciliationReport',

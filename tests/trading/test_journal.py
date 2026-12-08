@@ -92,3 +92,22 @@ def test_gateway_without_journal_still_works(tmp_path):
     broker.submit_order.return_value = {"order_id": "z"}
     gw = OrderGateway(broker, MagicMock())  # no journal
     assert gw.submit("AAPL", 1, "buy", price=1.0)["order_id"] == "z"
+
+
+def test_orders_since_keeps_only_recent_events(tmp_path):
+    import json
+    from datetime import datetime, timezone
+
+    from financial_analyzer.trading.journal import TradingJournal
+
+    path = tmp_path / "j.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in [
+        {"ts": "2026-12-01T10:00:00+00:00", "kind": "order", "order_id": "old"},
+        {"ts": "2026-12-08T10:00:00+00:00", "kind": "order", "order_id": "new"},
+        {"ts": "2026-12-08T10:00:01+00:00", "kind": "snapshot"},
+    ]) + "\n")
+    j = TradingJournal(path)
+    assert [o["order_id"] for o in j.orders()] == ["old", "new"]
+    since = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    assert [o["order_id"] for o in j.orders(since=since)] == ["new"]
+    assert [o["order_id"] for o in j.orders(since=datetime(2026, 12, 8))] == ["new"]  # naïf = UTC

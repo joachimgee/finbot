@@ -175,24 +175,59 @@ rebalancement** (levier turnover/coûts) pour devenir rentables.
 Le trou n°1 : le daemon trade via un fusion engine stub-lourd, pendant que les
 bonnes corrections vivent sur un pipeline orphelin.
 
-- [ ] **Décider du chemin canonique unique** : soit (a) faire du `LiveTradingPipeline`
-  (déjà corrigé, testé) le moteur de décision du daemon, soit (b) porter les
-  corrections dans `SignalFusionEngine` + step-10. Recommandé : **(a)** — un seul
-  moteur signaux→allocation→ordres, déjà durci.
-- [ ] **Quarantaine des sources stub du `SignalFusionEngine`** (si (b) retenu) :
-  `ml_lstm`/`ml_factor`/`rl` s'abstiennent (poids 0 + log) au lieu d'injecter des
-  constantes ; renormaliser sur les sources réelles.
-- [ ] **Supprimer le double moteur** : un seul chemin signaux→ordres exécuté par le
-  daemon ; l'autre est retiré du chemin d'import de prod (ou supprimé).
-- [ ] **Tests bout-en-bout du daemon** (broker mocké) : le signal réel n'est jamais
-  une constante ; chaque ordre passe par `OrderGateway`.
+- [x] **Décider du chemin canonique unique** — **(b) retenu** (2026-12) : le daemon
+  `scripts/professional_analysis_daemon.py` est le moteur unique. Les corrections
+  de signaux ont été portées dans `SignalFusionEngine` ; l'allocation
+  Black-Litterman de l'ex-pipeline est extraite dans
+  `portfolio/signal_allocation.py` (`--allocation black_litterman`, off par défaut).
+- [x] **Quarantaine des sources stub du `SignalFusionEngine`** (fait, 2026-12) :
+  `fundamental`/`ml_lstm`/`ml_factor`/`rl` s'abstiennent toujours (poids retiré +
+  log) ; le sentiment s'abstient sans données au lieu d'injecter 0.5 ; poids
+  renormalisés (y compris après reweighting). Corrigé au passage : la source
+  `technical` n'avait **jamais** voté (colonnes en minuscules + méthode
+  `compute()` inexistante, erreur avalée en debug).
+  *Mesure de sûreté sur le chemin réel ; ne tranche pas la décision (a)/(b).*
+- [x] **Supprimer le double moteur** : `LiveTradingPipeline` archivé dans
+  `docs/archive/live_trading_pipeline/` (non importable, non testé), ainsi que
+  `run_continuous_alpaca_trading.py`, 3e moteur qui soumettait **en direct** à
+  Alpaca sans `OrderGateway`/`RiskGuard`.
+- [~] **Découper le daemon en modules testables** : étapes de décision extraites
+  dans `financial_analyzer/daily/` (revue des positions, fusion des scores,
+  nombre de positions, sélection, budget, plan d'ordres, soumission) avec tests.
+  Corrigé au passage : budget = cash (et non toute l'equity → achats sur marge),
+  un BUY_MORE ne peut plus produire de vente, `logger` non défini (les alertes de
+  réconciliation levaient `NameError`), plantage si la fusion ne rend aucun
+  signal. Ajout de `--dry-run`. Reste : univers, pré-analyse, étapes 8.x.
+- [~] **Tests bout-en-bout du daemon** (broker mocké) : le signal réel n'est jamais
+  une constante (tests `SignalFusionEngine`) ; chaque ordre passe par
+  `OrderGateway` (test statique AST). Reste : un run complet avec broker mocké.
 
 ### P1 — Rendre l'edge tradeable & fiabiliser la décision
 
-- [ ] **Câbler `momentum_12_1` validé comme source du chemin canonique** (fait dans
-  le pipeline ; à propager au chemin réellement exécuté selon la décision P0).
-- [ ] **Sweep de période de rebalancement** (`rebalance_every` = 5/10/21) sur les 7
-  facteurs significatifs → retenir la config *tradeable* (Sharpe net > 0). Documenter.
+Étude complète : [`docs/research/VALIDATION_2026-12.md`](research/VALIDATION_2026-12.md)
+(univers point-in-time top 500 avec délistés, 2017-2026, t de Newey-West,
+critères pré-enregistrés).
+
+- [x] **Câbler `momentum_12_1` validé comme source du chemin réel** : seule
+  source votante par défaut (IC t = 4,4, stable sur les deux sous-périodes),
+  historique du daemon porté à 420 jours calendaires.
+- [x] **Valider OOS la source `technical`** : IC t = **-3,05** (prédit à
+  l'envers), donc poids 0. Le sentiment n'a pas pu être testé (pas
+  d'historique), donc poids 0.
+- [x] **Sweep de période de rebalancement** (1/5/10/21 j) : le quotidien est
+  le pire une fois les coûts déduits ; l'hebdomadaire a le meilleur Sharpe net,
+  d'où un workflow le lundi.
+- [x] **Black-Litterman vs équipondération** : pas de différence (t = -0,13).
+  On reste en équipondération par défaut.
+- [x] **Stop-loss / SMA** : -10,9 %/an (t = -2,25), sans réduire le drawdown.
+  Les règles sont remplacées par la rotation (on vend ce qui sort de la cible).
+- [x] **Taille du portefeuille** : en tailles fixes (H5), le Sharpe varie peu.
+  En nombre de lignes adaptatif (H6), le portefeuille optimal (Grinold-Kahn,
+  12 à 31 lignes) devient le défaut : perte maximale -35 % au lieu de -64 %,
+  Sharpe 0,88 contre 0,72 (écart non significatif).
+- [ ] **Edge long-only non démontré** : le quintile momentum fait +5,8 %/an
+  contre l'équipondération de l'univers, mais avec t = 1,2. Il faudrait une
+  jambe short ou un horizon plus long pour conclure.
 - [ ] **Investiguer l'anomalie du combinateur** (IC négatif / Sharpe net positif) :
   bug de construction du portefeuille combiné ? surapprentissage ? sign-flip ?
   Ne pas déployer le combinateur avant résolution.

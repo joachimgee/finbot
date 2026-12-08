@@ -120,6 +120,7 @@ class RealtimeSentimentPipeline:
         symbols: List[str],
         lookback_hours: int = 6,
         use_cache: bool = True,
+        neutral_if_missing: bool = True,
     ) -> Dict[str, float]:
         """Get aggregated sentiment for symbols.
         
@@ -127,6 +128,8 @@ class RealtimeSentimentPipeline:
             symbols: List of ticker symbols
             lookback_hours: Hours to look back for mentions
             use_cache: Use cached results if available
+            neutral_if_missing: If True (legacy), symbols without any data get
+                0.0; if False they are omitted so callers can abstain.
             
         Returns:
             Dictionary mapping symbol to sentiment score [-1, 1]
@@ -151,10 +154,12 @@ class RealtimeSentimentPipeline:
                 
                 # Update cache
                 self._update_cache(symbol, aggregated)
-            else:
+            elif neutral_if_missing:
                 # Neutral if no data
                 sentiment_scores[symbol] = 0.0
                 logger.debug(f"No sentiment data for {symbol}, defaulting to 0.0")
+            else:
+                logger.debug(f"No sentiment data for {symbol}, omitted")
         
         return sentiment_scores
     

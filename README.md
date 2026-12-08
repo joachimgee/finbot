@@ -121,7 +121,6 @@ finbot/
 ├── monitoring/                # Config Prometheus/Grafana
 ├── models/                    # Modèles entraînés (non versionnés, voir models/README.md)
 ├── notebooks/                 # Jupyter notebooks
-├── run_continuous_alpaca_trading.py  # Point d'entrée trading continu
 ├── pyproject.toml             # Packaging & config outils (remplace setup.py/pytest.ini)
 └── requirements.txt           # Dépendances
 ```

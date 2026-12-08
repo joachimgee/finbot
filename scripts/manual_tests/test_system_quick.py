@@ -55,7 +55,7 @@ modules_to_test = [
     ('FinBERTEngine', 'from financial_analyzer.sentiment.finbert_engine import FinBERTEngine'),
     ('AccountMonitor', 'from financial_analyzer.trading.account_monitor import AccountMonitor'),
     ('RiskGuard', 'from financial_analyzer.trading.risk_guard import RiskGuard'),
-    ('LiveTradingPipeline', 'from financial_analyzer.trading.live_trading_pipeline import LiveTradingPipeline'),
+    ('OrderGateway', 'from financial_analyzer.trading.order_gateway import OrderGateway'),
 ]
 
 import_results = {}
@@ -158,7 +158,7 @@ print()
 
 if alpaca_key_present and import_results.get('AlpacaAdapter'):
     print("✅ SYSTEM READY - Continuous trading can be started")
-    print("   Run: python run_continuous_alpaca_trading.py")
+    print("   Run: python scripts/professional_analysis_daemon.py --once")
 else:
     print("❌ SYSTEM NOT READY - Fix issues above")
 
