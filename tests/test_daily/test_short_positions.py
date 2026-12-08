@@ -30,12 +30,12 @@ def test_legacy_short_is_always_closed():
     """Le daemon est long-only : un short hérité est clôturé, même s'il gagne."""
     for plpc in (-0.27, 0.0, 0.30):
         d = review_position({"symbol": "S", "qty": -10, "unrealized_plpc": plpc},
-                            target_symbols=["S"], scored_symbols=["S"])
+                            target_symbols=["S"], priced_symbols=["S"])
         assert d["decision"] == "SELL" and d["side"] == "short"
 
 
 def test_long_in_target_is_tagged_long_and_held():
-    d = review_position({"symbol": "L", "qty": 10}, target_symbols=["L"], scored_symbols=["L"])
+    d = review_position({"symbol": "L", "qty": 10}, target_symbols=["L"], priced_symbols=["L"])
     assert d["decision"] == "HOLD" and d["side"] == "long"
 
 

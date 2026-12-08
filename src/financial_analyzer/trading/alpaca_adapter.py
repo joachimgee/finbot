@@ -82,6 +82,12 @@ def retry_on_api_error(max_retries: int = 3, backoff: float = 1.0):
     return decorator
 
 
+def _qty(value) -> float:
+    """Quantité d'ordre : entier si entière, sinon fractionnaire (int('10.6') échouait)."""
+    q = float(value or 0)
+    return int(q) if q.is_integer() else q
+
+
 def _optional_attr(obj, name: str, cast):
     """Read an optional attribute from an Alpaca entity; None if absent/invalid."""
     raw = getattr(obj, '_raw', None)
@@ -393,11 +399,11 @@ class AlpacaAdapter(BrokerAdapter):
             result = {
                 'order_id': order.id,
                 'symbol': order.symbol,
-                'qty': int(order.qty),
+                'qty': _qty(order.qty),
                 'side': order.side,
                 'order_type': order.type,
                 'status': order.status,
-                'filled_qty': int(order.filled_qty),
+                'filled_qty': _qty(order.filled_qty),
                 'avg_fill_price': float(order.filled_avg_price) if order.filled_avg_price else None,
                 'submitted_at': order.submitted_at,
                 'filled_at': order.filled_at
@@ -587,7 +593,8 @@ class AlpacaAdapter(BrokerAdapter):
     def get_orders(
         self,
         status: Literal['open', 'closed', 'all'] = 'all',
-        limit: int = 100
+        limit: int = 100,
+        after: Optional[datetime] = None,
     ) -> List[Dict]:
         """
         Get Alpaca orders (with retry on transient errors).
@@ -595,6 +602,7 @@ class AlpacaAdapter(BrokerAdapter):
         Args:
             status: Filter by status ('open', 'closed', 'all')
             limit: Max number of orders to return
+            after: Only orders submitted after this time (e.g. start of a run)
         
         Returns:
             List of order dicts with keys: order_id, symbol, qty, side, order_type, 
@@ -615,16 +623,19 @@ class AlpacaAdapter(BrokerAdapter):
         try:
             logger.debug(f"Fetching {status} orders (limit={limit})...")
             
-            orders = self.api.list_orders(status=status, limit=limit)
+            kwargs = {'status': status, 'limit': limit}
+            if after is not None:
+                kwargs['after'] = after.isoformat()
+            orders = self.api.list_orders(**kwargs)
             
             result = [{
                 'order_id': order.id,
                 'symbol': order.symbol,
-                'qty': int(order.qty),
+                'qty': _qty(order.qty),
                 'side': order.side,
                 'order_type': order.type,
                 'status': order.status,
-                'filled_qty': int(order.filled_qty),
+                'filled_qty': _qty(order.filled_qty),
                 'avg_fill_price': float(order.filled_avg_price) if order.filled_avg_price else None,
                 'submitted_at': order.submitted_at,
                 'filled_at': order.filled_at

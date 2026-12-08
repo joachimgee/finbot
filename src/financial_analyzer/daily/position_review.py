@@ -13,10 +13,16 @@ garde les positions qui sont dans la sélection cible (meilleurs scores momentum
 
 - Position courte : toujours clôturée (le daemon est long-only ; les shorts du
   compte sont des reliquats). La clôture est un BUY (``orders.close_order_for_position``).
-- Position non évaluée aujourd'hui (absente des scores : données manquantes,
-  hors univers) : HOLD, on ne vend pas à l'aveugle.
-- Position évaluée et dans la cible : HOLD.
-- Position évaluée et hors de la cible : SELL (rotation).
+- Position dans la cible : HOLD.
+- Position hors de la cible (y compris sortie de l'univers liquide) : SELL,
+  comme dans la simulation validée.
+- Exception : position sans cours aujourd'hui (problème de données) : HOLD,
+  on ne vend pas à l'aveugle. Le daemon récupère explicitement les cours des
+  titres détenus, donc ce cas signale une vraie anomalie.
+
+Avant décembre 2026, une position « non évaluée » était conservée. Avec un
+univers tiré au hasard à chaque run, cela gardait indéfiniment des lignes
+jamais réévaluées (27 sur 55 au dry-run du 08/12/2026).
 """
 
 from __future__ import annotations
@@ -43,7 +49,7 @@ def is_short(position: Mapping) -> bool:
 def review_position(
     position: Mapping,
     target_symbols: Collection[str],
-    scored_symbols: Collection[str],
+    priced_symbols: Collection[str],
 ) -> Dict:
     """Décision de rotation pour une position Alpaca (dict ``get_positions``)."""
     sym = position.get("symbol")
@@ -52,22 +58,22 @@ def review_position(
     if short:
         return {"decision": SELL, "side": side,
                 "reasons": ["Short hérité : le daemon est long-only, clôture"]}
-    if sym not in scored_symbols:
-        return {"decision": HOLD, "side": side,
-                "reasons": ["Non évalué aujourd'hui (pas de score) : conservé"]}
     if sym in target_symbols:
         return {"decision": HOLD, "side": side, "reasons": ["Dans la sélection cible"]}
-    return {"decision": SELL, "side": side, "reasons": ["Sorti de la sélection cible (rotation)"]}
+    if sym not in priced_symbols:
+        return {"decision": HOLD, "side": side,
+                "reasons": ["Cours indisponibles aujourd'hui : conservé (à vérifier)"]}
+    return {"decision": SELL, "side": side, "reasons": ["Hors de la sélection cible (rotation)"]}
 
 
 def review_positions(
     positions: List[Mapping],
     target_symbols: Collection[str],
-    scored_symbols: Collection[str],
+    priced_symbols: Collection[str],
 ) -> Dict[str, Dict]:
     """Décision pour chaque position : ``{symbol: review_position(...)}``."""
-    target, scored = set(target_symbols), set(scored_symbols)
-    return {p["symbol"]: review_position(p, target, scored) for p in positions}
+    target, priced = set(target_symbols), set(priced_symbols)
+    return {p["symbol"]: review_position(p, target, priced) for p in positions}
 
 
 def count_decisions(decisions: Mapping[str, Dict]) -> Dict[str, int]:

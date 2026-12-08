@@ -669,3 +669,29 @@ def test_submit_order_refuses_live_when_disabled(monkeypatch):
     with pytest.raises(LiveTradingNotEnabledError):
         a.submit_order("AAPL", 1, "buy")
     a.api.submit_order.assert_not_called()
+
+
+# --- get_orders : quantités fractionnaires et filtre « after » (déc. 2026) ---
+
+def test_get_orders_keeps_fractional_qty_and_passes_after():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from financial_analyzer.trading.alpaca_adapter import AlpacaAdapter
+
+    adapter = AlpacaAdapter.__new__(AlpacaAdapter)
+    adapter.connected = True
+    adapter._check_rate_limit = lambda: None
+    adapter.api = MagicMock()
+    adapter.api.list_orders.return_value = [
+        SimpleNamespace(id="o1", symbol="X", qty="10.6", side="sell", type="market", status="filled",
+                        filled_qty="10.6", filled_avg_price="12.5", submitted_at=None, filled_at=None),
+        SimpleNamespace(id="o2", symbol="Y", qty="3", side="buy", type="market", status="new",
+                        filled_qty="0", filled_avg_price=None, submitted_at=None, filled_at=None),
+    ]
+    since = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+    orders = adapter.get_orders(status="all", limit=500, after=since)
+    adapter.api.list_orders.assert_called_once_with(status="all", limit=500, after=since.isoformat())
+    assert orders[0]["qty"] == 10.6 and orders[0]["filled_qty"] == 10.6
+    assert orders[1]["qty"] == 3 and isinstance(orders[1]["qty"], int)

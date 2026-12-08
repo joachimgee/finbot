@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,12 +22,9 @@ import requests
 
 TRADING = "https://paper-api.alpaca.markets/v2/assets"
 DATA = "https://data.alpaca.markets/v2/stocks/bars"
-EXCHANGES = {"NYSE", "NASDAQ", "AMEX", "ARCA", "BATS"}
-FUND_WORDS = re.compile(
-    r"\b(ETF|ETN|FUND|TRUST|ISHARES|SPDR|PROSHARES|INVESCO|VANGUARD|DIREXION|"
-    r"WISDOMTREE|GLOBAL X|SPROTT|ULTRA|INDEX|PORTFOLIO|NOTES?)\b",
-    re.I,
-)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Même filtre que le daemon (financial_analyzer.daily.universe).
+from financial_analyzer.daily.universe import is_validated_equity  # noqa: E402
 
 
 def _headers():
@@ -44,11 +41,7 @@ def list_symbols() -> pd.DataFrame:
         r.raise_for_status()
         for a in r.json():
             sym, name = a["symbol"], a.get("name") or ""
-            if a["exchange"] not in EXCHANGES:
-                continue
-            if not re.fullmatch(r"[A-Z]{1,5}", sym):
-                continue
-            if FUND_WORDS.search(name):
+            if not is_validated_equity(sym, name, a["exchange"]):
                 continue
             rows.append({"symbol": sym, "status": status, "name": name, "exchange": a["exchange"]})
     df = pd.DataFrame(rows).drop_duplicates("symbol")

@@ -212,6 +212,21 @@ Résultats bruts : `validation_2026-12_h6_adaptive.json`.
   (`--allocation optimal`). Les lignes conservées sont complétées jusqu'à leur
   poids cible, et les achats sont ramenés au cash disponible. Les lignes
   surpondérées ne sont pas allégées (écart avec la simulation).
+- **Univers de production = univers de validation**
+  (`daily.universe`, `--universe validated` par défaut) : actions US actives
+  d'Alpaca (NYSE, NASDAQ, AMEX, ARCA, BATS), hors ETF et fonds, puis les 500
+  plus liquides avant le scoring. Le même filtre sert au script de recherche.
+  Avant, le daemon tirait au hasard des symboles d'une base mondiale : au
+  dry-run du 08/12/2026, 139 titres éligibles, dont beaucoup de petites
+  valeurs jamais testées. Après correction : 6 322 actions, top 500, et une
+  cible de 24 lignes proche du backtest (MRNA, MO, CVX, TGT, SNDK, TWST, KO,
+  CB…).
+- **Rotation complète** : une position hors cible est vendue, y compris si
+  elle est sortie de l'univers liquide. Elle n'est conservée que si ses cours
+  sont indisponibles, et les cours des titres détenus sont toujours
+  récupérés. Avant, une position « non évaluée » était gardée indéfiniment.
+- **Budget du run de transition** : l'exposition des positions dont l'ordre
+  de clôture est parti n'est plus déduite du budget d'achat.
 - Repli si l'optimisation n'a pas assez de données : 15 lignes équipondérées
   (`TARGET_POSITIONS`, H5), à la place de l'heuristique 15 à 60.
 

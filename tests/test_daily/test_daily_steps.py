@@ -28,21 +28,27 @@ def _bars(closes):
 
 def test_rotation_keeps_target_sells_the_rest():
     positions = [{"symbol": "IN", "qty": 10}, {"symbol": "OUT", "qty": 5}]
-    d = review_positions(positions, target_symbols=["IN"], scored_symbols=["IN", "OUT"])
+    d = review_positions(positions, target_symbols=["IN"], priced_symbols=["IN", "OUT"])
     assert d["IN"]["decision"] == "HOLD"
     assert d["OUT"]["decision"] == "SELL"
     assert count_decisions(d) == {"SELL": 1, "HOLD": 1, "BUY_MORE": 0}
 
 
-def test_unscored_position_is_held_not_sold_blind():
-    d = review_position({"symbol": "X", "qty": 3}, target_symbols=[], scored_symbols=[])
+def test_position_without_prices_is_held_not_sold_blind():
+    d = review_position({"symbol": "X", "qty": 3}, target_symbols=[], priced_symbols=[])
     assert d["decision"] == "HOLD"
+
+
+def test_priced_position_outside_universe_is_sold():
+    """Sortie de l'univers liquide = hors cible -> vendue, comme dans la simulation."""
+    d = review_position({"symbol": "X", "qty": 3}, target_symbols=["A"], priced_symbols=["X", "A"])
+    assert d["decision"] == "SELL"
 
 
 def test_no_stop_loss_anymore():
     """H4 : les stops ont été retirés -> une grosse perte ne déclenche rien seule."""
     d = review_position({"symbol": "X", "qty": 3, "unrealized_plpc": -0.5},
-                        target_symbols=["X"], scored_symbols=["X"])
+                        target_symbols=["X"], priced_symbols=["X"])
     assert d["decision"] == "HOLD"
 
 
