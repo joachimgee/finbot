@@ -560,7 +560,13 @@ Configuration :
         top_syms = eligible_df.nlargest(top, 'composite_score')['symbol'].tolist()
         print(f"\n🎯 Top {len(top_syms)} sélectionnés")
         
-        # 8. OPTIMISATION & MODULES COMPLÉMENTAIRES (TOUS ACTIVÉS)
+        # 8. OPTIMISATION & MODULES COMPLÉMENTAIRES (obligatoires).
+        # Chaque module doit fonctionner : un échec fait échouer le run
+        # (code de sortie 1, run rouge sur GitHub). Rien ici n'alimente la
+        # décision de l'étape 10, donc la rotation validée est quand même
+        # exécutée (sinon un rapport cassé laissait les shorts hérités ouverts,
+        # comme le 08/12/2026), puis le run est déclaré en échec à la fin.
+        report_failures = []
         print(f"\n📐 OPTIMISATION + MODULES COMPLÉMENTAIRES (TOUS ACTIVÉS)...")
         orchestration_result = None
         
@@ -600,9 +606,10 @@ Configuration :
                 if orchestration_result.execution.risk_score:
                     print(f"     ✅ Risk score: {orchestration_result.execution.risk_score:.1f}")
         except Exception as e:
-            print(f"     ⚠️ Master Orchestrator échoué: {e}")
+            print(f"     ❌ Master Orchestrator ÉCHEC : {e} (le run sera marqué en échec)")
             import traceback
             traceback.print_exc()
+            report_failures.append("Master Orchestrator")
         
         # 8.2 Performance Attribution (ACTIF) - EXÉCUTION FORCÉE
         try:
@@ -649,10 +656,10 @@ Configuration :
             else:
                 print(f"     ⚠️ Pas assez de données pour attribution (besoin 20+ jours)")
         except Exception as e:
-            print(f"     ❌ Performance Attribution ÉCHEC CRITIQUE: {e}")
+            print(f"     ❌ Performance Attribution ÉCHEC : {e} (le run sera marqué en échec)")
             import traceback
             traceback.print_exc()
-            raise  # FORCER l'arrêt si module obligatoire échoue
+            report_failures.append("Performance Attribution")
         
         # 8.3 Portfolio Rebalancer (OBLIGATOIRE)
         try:
@@ -677,8 +684,10 @@ Configuration :
             # rebal_result a .weights (DataFrame) et .trades (DataFrame)
             print(f"     ✅ Rebalance: {len(rebal_result.weights)} périodes, {rebal_result.trades.sum().sum():.3f} trades totaux")
         except Exception as e:
-            print(f"     ❌ Rebalancer ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ❌ Rebalancer ÉCHEC : {e} (le run sera marqué en échec)")
+            import traceback
+            traceback.print_exc()
+            report_failures.append("Rebalancer")
         
         # 8.4 Analytics Engine (OBLIGATOIRE)
         try:
@@ -704,8 +713,10 @@ Configuration :
             print(f"     ✅ Max Drawdown: {analytics_result.get('risk', {}).get('max_drawdown', 0):.2%}")
             print(f"     ✅ Annual Return: {analytics_result.get('returns', {}).get('annualized', 0):.2%}")
         except Exception as e:
-            print(f"     ❌ Analytics ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ❌ Analytics ÉCHEC : {e} (le run sera marqué en échec)")
+            import traceback
+            traceback.print_exc()
+            report_failures.append("Analytics")
         
         # 8.5 Report Generator (OBLIGATOIRE)
         try:
@@ -730,8 +741,10 @@ Configuration :
             )
             print(f"     ✅ Tearsheet généré: {tearsheet_path}")
         except Exception as e:
-            print(f"     ❌ Report ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ❌ Report ÉCHEC : {e} (le run sera marqué en échec)")
+            import traceback
+            traceback.print_exc()
+            report_failures.append("Report")
         
         # 8.6 Backtesting (OBLIGATOIRE)
         try:
@@ -780,10 +793,16 @@ Configuration :
             total_return = (final_equity / backtester.initial_cash - 1.0) * 100
             print(f"     ✅ Backtest: {num_periods} périodes, Return: {total_return:.2f}%, Equity final: ${final_equity:,.0f}")
         except Exception as e:
-            print(f"     ❌ Backtest ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ❌ Backtest ÉCHEC : {e} (le run sera marqué en échec)")
+            import traceback
+            traceback.print_exc()
+            report_failures.append("Backtest")
         
-        print(f"  ✅ Tous les modules complémentaires exécutés")
+        if report_failures:
+            print(f"  ❌ Modules complémentaires en échec : {', '.join(report_failures)} "
+                  f"— le run sera marqué en échec après les ordres")
+        else:
+            print(f"  ✅ Tous les modules complémentaires exécutés")
 
         # 9. Export results
         output_file = output or f'professional_analysis_daemon_{datetime.now().strftime("%Y%m%d_%H%M")}.csv'
@@ -988,6 +1007,11 @@ Configuration :
             logger.warning("Snapshot de fin impossible: %s", _se)
 
         adapter.disconnect()
+        if report_failures:
+            print(f"\n❌ RUN EN ÉCHEC : modules de l'étape 8 en erreur ({', '.join(report_failures)}). "
+                  f"Les ordres de la rotation ont été traités ; à corriger avant le prochain run.")
+            logger.error("Étape 8 en échec : %s", report_failures)
+            return False
         return True
     
     except Exception as e:
