@@ -7,11 +7,15 @@ name: Daily Analysis
 
 on:
   schedule:
-    # Rééquilibrage HEBDOMADAIRE (lundi), fréquence retenue par la validation
+    # Rééquilibrage HEBDOMADAIRE, fréquence retenue par la validation
     # (docs/research/VALIDATION_2026-12.md, H3) : le quotidien multiplie les
-    # coûts sans gain de signal. 13:35 UTC ≈ ouverture US (09:35 ET en été,
-    # 08:35 ET en hiver). Un seul cron : pas de double exécution.
-    - cron: '35 13 * * 1'
+    # coûts sans gain de signal.
+    # 14:35 UTC = 09:35 ET en hiver, 10:35 ET en été : marché ouvert toute
+    # l'année (13:35 UTC tombait à 08:35 ET en hiver, avant l'ouverture : les
+    # ventes restaient en attente et les achats étaient limités au cash).
+    # Lundi ET mardi : le daemon (--scheduled) ne trade le mardi que si le lundi
+    # était férié (calendrier Alpaca) ; sinon le run du mardi s'arrête aussitôt.
+    - cron: '35 14 * * 1,2'
   workflow_dispatch:
     inputs:
       limit:
@@ -90,15 +94,20 @@ jobs:
             --days 420 \
             --risk-level medium-high \
             --weighting ic-weighted \
-            --output daily_master_result.csv
+            --output daily_master_result.csv \
+            ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
 
       - name: Results summary
         if: always()
         run: |
-          if [ -f daily_master_result.csv ]; then
-            echo "✅ Run terminé — $(( $(wc -l < daily_master_result.csv) - 1 )) lignes d'ordres"
-            echo "=== TOP 10 (poids) ==="
-            head -11 daily_master_result.csv | column -t -s,
+          if [ -f run_skipped.txt ]; then
+            echo "⏸️  Run sauté, aucun ordre : $(cat run_skipped.txt)"
+          elif [ -f daily_master_result.csv ]; then
+            # Ce CSV contient les SCORES de l'univers, pas les ordres (ordres
+            # et poids : voir le log de l'étape d'exécution).
+            echo "✅ Run terminé — $(( $(wc -l < daily_master_result.csv) - 1 )) titres scorés"
+            echo "=== 10 meilleurs scores composites ==="
+            python -c "import pandas as pd; d = pd.read_csv('daily_master_result.csv'); print(d.nlargest(10, 'composite_score')[['symbol', 'composite_score', 'confidence']].to_string(index=False))"
           else
             echo "❌ Échec — aucun CSV généré"
             exit 1
@@ -112,6 +121,7 @@ jobs:
           path: |
             daily_master_result.csv
             daily_master_summary.json
+            run_skipped.txt
             logs/*.log
             reports/*.html
           retention-days: 30

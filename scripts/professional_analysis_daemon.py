@@ -973,6 +973,34 @@ Configuration :
         return False
 
 
+SKIP_MARKER = "run_skipped.txt"
+
+
+def market_window_open(scheduled: bool) -> bool:
+    """Vérifie l'horloge Alpaca avant tout calcul : pas d'ordre marché fermé.
+
+    Si le run est sauté, écrit ``run_skipped.txt`` (motif) pour le workflow.
+    Une erreur de l'API horloge/calendrier arrête le run (exception), plutôt
+    que de trader sans savoir si le marché est ouvert.
+    """
+    from financial_analyzer.trading.alpaca_adapter import AlpacaAdapter
+    from financial_analyzer.daily.market_session import check_rebalance_window
+
+    adapter = AlpacaAdapter.from_env(mode='paper')
+    adapter.connect()
+    try:
+        decision = check_rebalance_window(adapter.api, scheduled=scheduled)
+    finally:
+        adapter.disconnect()
+    if decision.proceed:
+        print(f"🕘 Fenêtre de rééquilibrage : {decision.reason}")
+        return True
+    print(f"⏸️  Run sauté, aucun ordre : {decision.reason}")
+    with open(SKIP_MARKER, "w", encoding="utf-8") as fh:
+        fh.write(decision.reason + "\n")
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Professional Analysis - Daemon Mode (Multi-Regions)',
@@ -1013,6 +1041,9 @@ def main():
                         help="Run complet (garde, risque, audit) SANS soumettre d'ordre")
     parser.add_argument('--once', action='store_true',
                         help='Exécution unique (pas de daemon)')
+    parser.add_argument('--scheduled', action='store_true',
+                        help="Run du cron hebdomadaire : ne trade que le lundi "
+                             "(ou le mardi si lundi férié), marché ouvert")
     
     args = parser.parse_args()
     
@@ -1022,6 +1053,8 @@ def main():
     if args.once:
         # Single run
         print("🚀 MODE EXÉCUTION UNIQUE")
+        if not args.dry_run and not market_window_open(args.scheduled):
+            sys.exit(0)
         success = run_professional_analysis(
             limit=args.limit,
             regions=regions,

@@ -85,3 +85,4 @@ Thumbs.db
 
 # Historique local du PortfolioLearner (généré à l'exécution)
 data/portfolio_learning_history.json
+run_skipped.txt
