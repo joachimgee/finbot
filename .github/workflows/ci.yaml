@@ -105,6 +105,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
+          # Même installation torch/torchvision que le workflow quotidien
+          # (daily_analysis.yml) : la CI doit tester l'environnement de prod.
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt pytest pytest-cov pytest-xdist
 
       - name: Run tests (unit + integration)

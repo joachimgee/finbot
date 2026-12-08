@@ -75,6 +75,11 @@ jobs:
           # fonctionne : le daemon en dépend et n'ajoute que la racine au sys.path.
           pip install --no-cache-dir -e . --no-deps
 
+      - name: Check that every daemon module loads
+        # Échoue en quelques secondes, avant de télécharger les cours, si un
+        # module du daemon ne s'importe pas (cas du 08/12/2026 : backtest).
+        run: python -m pytest tests/test_daily/test_daemon_imports.py -q -p no:cacheprovider
+
       - name: Run daily analysis daemon (paper)
         run: |
           python -u scripts/professional_analysis_daemon.py \
