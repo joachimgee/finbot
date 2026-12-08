@@ -560,7 +560,11 @@ Configuration :
         top_syms = eligible_df.nlargest(top, 'composite_score')['symbol'].tolist()
         print(f"\n🎯 Top {len(top_syms)} sélectionnés")
         
-        # 8. OPTIMISATION & MODULES COMPLÉMENTAIRES (TOUS ACTIVÉS)
+        # 8. OPTIMISATION & MODULES COMPLÉMENTAIRES — RAPPORT UNIQUEMENT.
+        # Rien ici n'alimente la décision (étape 10) : un échec est signalé mais
+        # ne bloque plus le run. Le 08/12/2026, l'import du backtest (conflit
+        # torch/torchvision sur GitHub Actions) a arrêté le run avant tout ordre.
+        report_failures = []
         print(f"\n📐 OPTIMISATION + MODULES COMPLÉMENTAIRES (TOUS ACTIVÉS)...")
         orchestration_result = None
         
@@ -649,12 +653,10 @@ Configuration :
             else:
                 print(f"     ⚠️ Pas assez de données pour attribution (besoin 20+ jours)")
         except Exception as e:
-            print(f"     ❌ Performance Attribution ÉCHEC CRITIQUE: {e}")
-            import traceback
-            traceback.print_exc()
-            raise  # FORCER l'arrêt si module obligatoire échoue
+            print(f"     ⚠️  Performance Attribution en échec (rapport seulement, sans effet sur les ordres): {e}")
+            report_failures.append("Performance Attribution")
         
-        # 8.3 Portfolio Rebalancer (OBLIGATOIRE)
+        # 8.3 Portfolio Rebalancer (rapport, non bloquant)
         try:
             if not modules_status['rebalancer']:
                 raise Exception(f"Module rebalancer OBLIGATOIRE manquant: {modules_errors.get('rebalancer')}")
@@ -677,10 +679,10 @@ Configuration :
             # rebal_result a .weights (DataFrame) et .trades (DataFrame)
             print(f"     ✅ Rebalance: {len(rebal_result.weights)} périodes, {rebal_result.trades.sum().sum():.3f} trades totaux")
         except Exception as e:
-            print(f"     ❌ Rebalancer ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ⚠️  Rebalancer en échec (rapport seulement, sans effet sur les ordres): {e}")
+            report_failures.append("Rebalancer")
         
-        # 8.4 Analytics Engine (OBLIGATOIRE)
+        # 8.4 Analytics Engine (rapport, non bloquant)
         try:
             if not modules_status['analytics']:
                 raise Exception(f"Module analytics OBLIGATOIRE manquant: {modules_errors.get('analytics')}")
@@ -704,10 +706,10 @@ Configuration :
             print(f"     ✅ Max Drawdown: {analytics_result.get('risk', {}).get('max_drawdown', 0):.2%}")
             print(f"     ✅ Annual Return: {analytics_result.get('returns', {}).get('annualized', 0):.2%}")
         except Exception as e:
-            print(f"     ❌ Analytics ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ⚠️  Analytics en échec (rapport seulement, sans effet sur les ordres): {e}")
+            report_failures.append("Analytics")
         
-        # 8.5 Report Generator (OBLIGATOIRE)
+        # 8.5 Report Generator (rapport, non bloquant)
         try:
             if not modules_status['reports']:
                 raise Exception(f"Module reports OBLIGATOIRE manquant: {modules_errors.get('reports')}")
@@ -730,10 +732,10 @@ Configuration :
             )
             print(f"     ✅ Tearsheet généré: {tearsheet_path}")
         except Exception as e:
-            print(f"     ❌ Report ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ⚠️  Report en échec (rapport seulement, sans effet sur les ordres): {e}")
+            report_failures.append("Report")
         
-        # 8.6 Backtesting (OBLIGATOIRE)
+        # 8.6 Backtesting (rapport, non bloquant)
         try:
             if not modules_status['backtest']:
                 raise Exception(f"Module backtest OBLIGATOIRE manquant: {modules_errors.get('backtest')}")
@@ -780,10 +782,13 @@ Configuration :
             total_return = (final_equity / backtester.initial_cash - 1.0) * 100
             print(f"     ✅ Backtest: {num_periods} périodes, Return: {total_return:.2f}%, Equity final: ${final_equity:,.0f}")
         except Exception as e:
-            print(f"     ❌ Backtest ÉCHEC CRITIQUE: {e}")
-            raise
+            print(f"     ⚠️  Backtest en échec (rapport seulement, sans effet sur les ordres): {e}")
+            report_failures.append("Backtest")
         
-        print(f"  ✅ Tous les modules complémentaires exécutés")
+        if report_failures:
+            print(f"  ⚠️  Modules de rapport en échec : {', '.join(report_failures)} (la décision n'en dépend pas)")
+        else:
+            print(f"  ✅ Tous les modules complémentaires exécutés")
 
         # 9. Export results
         output_file = output or f'professional_analysis_daemon_{datetime.now().strftime("%Y%m%d_%H%M")}.csv'

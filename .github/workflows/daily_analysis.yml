@@ -66,8 +66,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          # torch CPU-only d'abord (évite de tirer les wheels CUDA)
-          pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          # torch ET torchvision CPU-only, du même index : sinon torchvision vient
+          # de PyPI (autre build), et transformers.pipeline ne s'importe plus
+          # (run du 08/12/2026 arrêté avant tout ordre).
+          pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -r requirements.txt
           # Installe le package (layout src/) pour que `import financial_analyzer`
           # fonctionne : le daemon en dépend et n'ajoute que la racine au sys.path.
