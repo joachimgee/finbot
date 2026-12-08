@@ -118,7 +118,7 @@ def run_professional_analysis(
     modules_errors = {}
     
     try:
-        from financial_analyzer.integration.performance_attribution import PerformanceAttributor
+        from financial_analyzer.integration.performance_attribution import PerformanceAttributor  # noqa: F401 (contrôle de disponibilité)
         modules_status['perf_attr'] = True
     except Exception as e:
         modules_status['perf_attr'] = False
@@ -161,7 +161,11 @@ def run_professional_analysis(
         modules_errors['risk'] = str(e)
     
     try:
-        from financial_analyzer.backtest.finbot_strategy import FinBotBacktester
+        from financial_analyzer.daily.report import (
+            backtest_strategy, summary_stats, selection_allocation_attribution,
+            position_contributions, risk_contributions, rebalance_plan_summary,
+            account_equity_series, large_daily_moves, in_sample_stats, TRADING_DAYS, COST_BPS,
+        )
         modules_status['backtest'] = True
     except Exception as e:
         modules_status['backtest'] = False
@@ -560,249 +564,7 @@ Configuration :
         top_syms = eligible_df.nlargest(top, 'composite_score')['symbol'].tolist()
         print(f"\n🎯 Top {len(top_syms)} sélectionnés")
         
-        # 8. OPTIMISATION & MODULES COMPLÉMENTAIRES (obligatoires).
-        # Chaque module doit fonctionner : un échec fait échouer le run
-        # (code de sortie 1, run rouge sur GitHub). Rien ici n'alimente la
-        # décision de l'étape 10, donc la rotation validée est quand même
-        # exécutée (sinon un rapport cassé laissait les shorts hérités ouverts,
-        # comme le 08/12/2026), puis le run est déclaré en échec à la fin.
-        report_failures = []
-        print(f"\n📐 OPTIMISATION + MODULES COMPLÉMENTAIRES (TOUS ACTIVÉS)...")
-        orchestration_result = None
-        
-        # 8.1 Master Orchestrator
-        try:
-            print(f"  🎯 Master Orchestrator...")
-            subset_syms = top_syms[: min(50, len(top_syms))]
-            orchestrator = MasterOrchestrator(symbols=subset_syms, mode='paper')
-            # dry_run=True : l'orchestrateur sert UNIQUEMENT à l'analyse/reporting
-            # (construction de portefeuille, Sharpe, validation risque). Il NE
-            # soumet PAS d'ordres. La soumission réelle est faite plus bas, à
-            # l'étape 10, à partir de portfolio_decisions + des signaux de fusion
-            # (composite_score/confidence). C'est la source unique d'ordres.
-            #
-            # Auparavant cet appel était dry_run=False : l'orchestrateur soumettait
-            # une première salve d'ordres sur des signaux internes nuls
-            # (RL/ML/sentiment codés à 0.0), PUIS l'étape 10 soumettait une seconde
-            # salve — double exécution sur le même compte. Voir _run_signal_generation.
-            orchestration_result = orchestrator.run_complete_analysis(
-                start_date=(datetime.now() - timedelta(days=365)).strftime('%Y-%m-%d'),
-                end_date=datetime.now().strftime('%Y-%m-%d'),
-                skip_if_no_drift=False,
-                use_rl_signals=True,
-                use_ml_signals=True,
-                use_sentiment=True,
-                optimization_method='mean_variance',
-                enable_options_hedge=True,
-                dry_run=True,
-            )
-            if orchestration_result.portfolio_construction:
-                print(f"     ✅ Sharpe: {orchestration_result.portfolio_construction.expected_sharpe:.2f}")
-                print(f"     ✅ Return: {orchestration_result.portfolio_construction.expected_return:.2%}")
-                print(f"     ✅ Vol: {orchestration_result.portfolio_construction.expected_volatility:.2%}")
-            if orchestration_result.execution:
-                # dry_run : ordres seulement préparés/validés, pas soumis (l'étape 10 soumet)
-                print(f"     ✅ Ordres préparés (analyse, non soumis): {len(orchestration_result.execution.orders_submitted)}")
-                if orchestration_result.execution.risk_score:
-                    print(f"     ✅ Risk score: {orchestration_result.execution.risk_score:.1f}")
-        except Exception as e:
-            print(f"     ❌ Master Orchestrator ÉCHEC : {e} (le run sera marqué en échec)")
-            import traceback
-            traceback.print_exc()
-            report_failures.append("Master Orchestrator")
-        
-        # 8.2 Performance Attribution (ACTIF) - EXÉCUTION FORCÉE
-        try:
-            if not modules_status['perf_attr']:
-                raise Exception(f"Module perf_attr OBLIGATOIRE manquant: {modules_errors.get('perf_attr')}")
-            
-            print(f"  📊 Performance Attribution...")
-            attributor = PerformanceAttributor()
-            
-            # Calculer attribution sur portfolio réel
-            attr_syms = top_syms[:min(10, len(top_syms))]
-            returns_attr = prices[attr_syms].pct_change().dropna()
-            
-            if len(returns_attr) >= 20 and orchestration_result and orchestration_result.portfolio_construction:
-                # Utiliser weights du portfolio
-                target_weights = orchestration_result.portfolio_construction.target_weights
-                
-                # Calculer returns pondérés
-                portfolio_returns = (returns_attr * pd.Series(target_weights)).sum(axis=1)
-                
-                # Attribution par facteur (simplified - juste par position)
-                attribution_by_position = {}
-                for sym in attr_syms:
-                    if sym in target_weights:
-                        sym_return = returns_attr[sym].mean() * 252  # Annualisé
-                        weight = target_weights[sym]
-                        contribution = sym_return * weight
-                        attribution_by_position[sym] = {
-                            'weight': weight,
-                            'return': sym_return,
-                            'contribution': contribution
-                        }
-                
-                total_contrib = sum(a['contribution'] for a in attribution_by_position.values())
-                print(f"     ✅ Attribution calculée: {len(attribution_by_position)} positions")
-                print(f"     ✅ Contribution totale annualisée: {total_contrib:.2%}")
-                
-                # Top 3 contributeurs
-                top_contributors = sorted(attribution_by_position.items(), 
-                                        key=lambda x: x[1]['contribution'], 
-                                        reverse=True)[:3]
-                for sym, attr in top_contributors:
-                    print(f"        • {sym}: {attr['contribution']:+.2%} (weight {attr['weight']:.1%}, return {attr['return']:+.2%})")
-            else:
-                print(f"     ⚠️ Pas assez de données pour attribution (besoin 20+ jours)")
-        except Exception as e:
-            print(f"     ❌ Performance Attribution ÉCHEC : {e} (le run sera marqué en échec)")
-            import traceback
-            traceback.print_exc()
-            report_failures.append("Performance Attribution")
-        
-        # 8.3 Portfolio Rebalancer (OBLIGATOIRE)
-        try:
-            if not modules_status['rebalancer']:
-                raise Exception(f"Module rebalancer OBLIGATOIRE manquant: {modules_errors.get('rebalancer')}")
-            
-            print(f"  ⚖️  Portfolio Rebalancer...")
-            # Calculer returns pour top symbols
-            rebal_syms = top_syms[:min(10, len(top_syms))]
-            returns_rebal = prices[rebal_syms].pct_change().dropna()
-            if len(returns_rebal) < 20:
-                raise Exception(f"Pas assez de données pour rebalancing: {len(returns_rebal)} périodes")
-            
-            rebalancer = PortfolioRebalancer(returns=returns_rebal)
-            # Créer target weights (pandas Series)
-            target_w = pd.Series(1.0/len(rebal_syms), index=rebal_syms)
-            rebal_result = rebalancer.rebalance_periodic(
-                target_weights=target_w,
-                freq='ME',
-                transaction_cost=0.001
-            )
-            # rebal_result a .weights (DataFrame) et .trades (DataFrame)
-            print(f"     ✅ Rebalance: {len(rebal_result.weights)} périodes, {rebal_result.trades.sum().sum():.3f} trades totaux")
-        except Exception as e:
-            print(f"     ❌ Rebalancer ÉCHEC : {e} (le run sera marqué en échec)")
-            import traceback
-            traceback.print_exc()
-            report_failures.append("Rebalancer")
-        
-        # 8.4 Analytics Engine (OBLIGATOIRE)
-        try:
-            if not modules_status['analytics']:
-                raise Exception(f"Module analytics OBLIGATOIRE manquant: {modules_errors.get('analytics')}")
-            
-            print(f"  📈 Analytics Engine...")
-            analyzer = PerformanceAnalyzer()
-            # Analyser returns du portfolio
-            analytics_syms = top_syms[:min(10, len(top_syms))]
-            returns_analytics = prices[analytics_syms].pct_change().dropna()
-            if len(returns_analytics) < 30:
-                raise Exception(f"Pas assez de données pour analytics: {len(returns_analytics)} périodes")
-            
-            # Portfolio returns (equal weight)
-            portfolio_returns = returns_analytics.mean(axis=1)
-            analytics_result = analyzer.analyze_returns(
-                portfolio_returns=portfolio_returns,
-                benchmark_returns=None,
-                trades=None
-            )
-            print(f"     ✅ Sharpe: {analytics_result.get('ratios', {}).get('sharpe_ratio', 0):.2f}")
-            print(f"     ✅ Max Drawdown: {analytics_result.get('risk', {}).get('max_drawdown', 0):.2%}")
-            print(f"     ✅ Annual Return: {analytics_result.get('returns', {}).get('annualized', 0):.2%}")
-        except Exception as e:
-            print(f"     ❌ Analytics ÉCHEC : {e} (le run sera marqué en échec)")
-            import traceback
-            traceback.print_exc()
-            report_failures.append("Analytics")
-        
-        # 8.5 Report Generator (OBLIGATOIRE)
-        try:
-            if not modules_status['reports']:
-                raise Exception(f"Module reports OBLIGATOIRE manquant: {modules_errors.get('reports')}")
-            
-            print(f"  📄 Report Generator (Tearsheet)...")
-            # Générer tearsheet pour portfolio
-            tearsheet_syms = top_syms[:min(5, len(top_syms))]
-            returns_tearsheet = prices[tearsheet_syms].pct_change().dropna()
-            if len(returns_tearsheet) < 30:
-                raise Exception(f"Pas assez de données pour tearsheet: {len(returns_tearsheet)} périodes")
-            
-            portfolio_rets_ts = returns_tearsheet.mean(axis=1)
-            # Calculer portfolio values
-            portfolio_values = (1 + portfolio_rets_ts).cumprod().tolist()
-            tearsheet_path = generate_tearsheet(
-                portfolio_values=portfolio_values,
-                returns=portfolio_rets_ts.tolist(),
-                metrics=None,
-                output_path=f'/tmp/finbot_tearsheet_{datetime.now().strftime("%Y%m%d")}.html'
-            )
-            print(f"     ✅ Tearsheet généré: {tearsheet_path}")
-        except Exception as e:
-            print(f"     ❌ Report ÉCHEC : {e} (le run sera marqué en échec)")
-            import traceback
-            traceback.print_exc()
-            report_failures.append("Report")
-        
-        # 8.6 Backtesting (OBLIGATOIRE)
-        try:
-            if not modules_status['backtest']:
-                raise Exception(f"Module backtest OBLIGATOIRE manquant: {modules_errors.get('backtest')}")
-            
-            print(f"  🔙 Backtesting (FinBotStrategy)...")
-            from financial_analyzer.backtest.finbot_strategy import FinBotBacktester
-            # Run backtest sur subset
-            backtest_syms = top_syms[:min(5, len(top_syms))]
-            if len(prices) < 60:
-                raise Exception(f"Pas assez de données pour backtest: {len(prices)} périodes")
-            
-            # Préparer data dict avec OHLCV (simuler avec Close uniquement)
-            data_dict = {}
-            for sym in backtest_syms:
-                if sym in prices.columns:
-                    # Extraire close prices et créer OHLCV
-                    # IMPORTANT: FinBotBacktester attend colonnes avec Capital: Close, Open, High, Low, Volume
-                    close_series = prices[sym].dropna()
-                    df = pd.DataFrame({
-                        'Close': close_series,
-                        'Open': close_series,
-                        'High': close_series * 1.01,
-                        'Low': close_series * 0.99,
-                        'Volume': 1000000
-                    }, index=close_series.index)
-                    data_dict[sym] = df
-            
-            if len(data_dict) == 0:
-                raise Exception("Aucune donnée backtest préparée")
-            
-            backtester = FinBotBacktester(
-                data=data_dict,
-                initial_cash=100000,
-                universe=backtest_syms,
-                lookback_days=60
-            )
-            # Utiliser init() et next() pour simuler
-            backtester.init()
-            num_periods = len(list(data_dict.values())[0])
-            for i in range(num_periods):
-                backtester.next(i)
-            
-            final_equity = backtester.equity_curve[-1] if backtester.equity_curve else backtester.initial_cash
-            total_return = (final_equity / backtester.initial_cash - 1.0) * 100
-            print(f"     ✅ Backtest: {num_periods} périodes, Return: {total_return:.2f}%, Equity final: ${final_equity:,.0f}")
-        except Exception as e:
-            print(f"     ❌ Backtest ÉCHEC : {e} (le run sera marqué en échec)")
-            import traceback
-            traceback.print_exc()
-            report_failures.append("Backtest")
-        
-        if report_failures:
-            print(f"  ❌ Modules complémentaires en échec : {', '.join(report_failures)} "
-                  f"— le run sera marqué en échec après les ordres")
-        else:
-            print(f"  ✅ Tous les modules complémentaires exécutés")
+        # (L'étape 8, rapport, s'exécute après les ordres : voir plus bas.)
 
         # 9. Export results
         output_file = output or f'professional_analysis_daemon_{datetime.now().strftime("%Y%m%d_%H%M")}.csv'
@@ -1005,6 +767,196 @@ Configuration :
             )
         except Exception as _se:
             logger.warning("Snapshot de fin impossible: %s", _se)
+
+        # 8. RAPPORT (obligatoire) — après les ordres, sur le portefeuille
+        # réellement visé et le compte réel (financial_analyzer.daily.report).
+        # Chaque module doit fonctionner : un échec est affiché avec sa trace et
+        # fait échouer le run (code 1) ; les ordres validés sont déjà partis.
+        report_failures = []
+        print(f"\n📐 ÉTAPE 8 — RAPPORT (portefeuille visé + compte réel)...")
+        report_weights = (opt_weights if not opt_weights.empty
+                          else pd.Series(1.0 / len(target_syms), index=target_syms))
+        report_prices = None
+        strategy_bt = None
+        account_eq = pd.Series(dtype=float)
+
+        def _step8_failed(name, err):
+            print(f"     ❌ {name} ÉCHEC : {err} (le run sera marqué en échec)")
+            import traceback
+            traceback.print_exc()
+            report_failures.append(name)
+
+        for _mod in ('perf_attr', 'rebalancer', 'analytics', 'reports', 'backtest'):
+            if not modules_status.get(_mod):
+                _step8_failed(f"Import {_mod}", modules_errors.get(_mod))
+
+        # 8.0 Historique long (3,4 ans) de l'univers liquide, pour le backtest.
+        try:
+            print(f"  📥 Historique 1 250 jours de l'univers liquide ({len(bars_dict)} titres)...")
+            _hist = {}
+            _syms = list(bars_dict)
+            for _i in range(0, len(_syms), 50):
+                _hist.update(adapter.get_bars_multi(
+                    _syms[_i:_i + 50], datetime.now() - timedelta(days=1250), datetime.now(),
+                    timeframe='1Day', chunk_size=50))
+            report_prices = pd.DataFrame({s: df['close'] for s, df in _hist.items()
+                                          if df is not None and not df.empty})
+            report_prices.index = pd.to_datetime(report_prices.index).tz_localize(None).normalize()
+            report_prices = report_prices.sort_index()
+            report_prices = report_prices.loc[:, report_prices.notna().mean() >= 0.9].ffill(limit=5)
+            print(f"     ✅ {report_prices.shape[0]} séances × {report_prices.shape[1]} titres")
+        except Exception as e:
+            _step8_failed("Historique", e)
+
+        # 8.1 Master Orchestrator, sur les titres de la cible.
+        # Ses sources RL / ML / sentiment sont des valeurs fixes à 0,0
+        # (« for demo ») : elles sont désactivées pour ne rien inventer. Sa
+        # construction est un max-Sharpe sans contrainte ajusté sur 252 j : on
+        # le compare aux poids du daemon sur la MÊME fenêtre. Sa validation de
+        # risque applique SA politique (5 % de 100 k$ par ligne), pas celle de
+        # l'OrderGateway du daemon : ses rejets sont affichés comme tels.
+        try:
+            print(f"  🎯 Master Orchestrator (titres de la cible)...")
+            orchestrator = MasterOrchestrator(symbols=list(report_weights.index), mode='paper')
+            orchestration_result = orchestrator.run_complete_analysis(
+                start_date=(datetime.now() - timedelta(days=365)).strftime('%Y-%m-%d'),
+                end_date=datetime.now().strftime('%Y-%m-%d'),
+                skip_if_no_drift=False, use_rl_signals=False, use_ml_signals=False,
+                use_sentiment=False, optimization_method='mean_variance',
+                enable_options_hedge=True, dry_run=True,
+            )
+            pc = orchestration_result.portfolio_construction
+            if pc is None:
+                raise RuntimeError("aucune construction de portefeuille retournée")
+            print(f"     ✅ Max-Sharpe sans contrainte, in-sample 252 j : Sharpe {pc.expected_sharpe:.2f}, "
+                  f"{pc.expected_return:+.1%}/an, vol {pc.expected_volatility:.1%} "
+                  f"({int((pc.target_weights > 0.005).sum())} lignes, max {pc.target_weights.max():.0%})")
+            if report_prices is not None:
+                _ours = in_sample_stats(report_weights, report_prices)
+                print(f"     • Poids du daemon, même fenêtre : Sharpe {_ours['sharpe']:.2f}, "
+                      f"{_ours['annual_return']:+.1%}/an, vol {_ours['annual_vol']:.1%} "
+                      f"— un max-Sharpe ajusté sur le passé gagne toujours in-sample")
+            ex = orchestration_result.execution
+            if ex is not None:
+                print(f"     • Sa validation de risque (sa politique : 5 % par ligne) : "
+                      f"{len(ex.orders_submitted)} ordres acceptés, {len(ex.orders_rejected)} rejetés"
+                      + (f", risk score {ex.risk_score:.1f}" if ex.risk_score is not None else ""))
+                for _rej in ex.orders_rejected[:5]:
+                    print(f"        – {_rej.get('symbol')}: {_rej.get('reason')}")
+        except Exception as e:
+            _step8_failed("Master Orchestrator", e)
+
+        # 8.2 Backtest de la stratégie tradée (momentum -> portefeuille optimal, hebdo).
+        try:
+            if report_prices is None:
+                raise RuntimeError("historique indisponible (voir 8.0)")
+            print(f"  🔙 Backtest de la stratégie tradée (2 ans, hebdo, 10 pb)...")
+            strategy_bt = backtest_strategy(report_prices)
+            for _label, _r in (("Stratégie", strategy_bt.portfolio),
+                               ("Mêmes titres, poids égaux", strategy_bt.selection_equal_weight),
+                               ("Univers équipondéré", strategy_bt.benchmark)):
+                _s = summary_stats(_r)
+                print(f"     • {_label:<26}: {_s['annual_return']:+.1%}/an, vol {_s['annual_vol']:.1%}, "
+                      f"Sharpe {_s['sharpe']:.2f}, DD max {_s['max_drawdown']:.1%}")
+            print(f"     • Lignes : {strategy_bt.n_positions.min()}–{strategy_bt.n_positions.max()} "
+                  f"(moy. {strategy_bt.n_positions.mean():.0f}), rotation moyenne "
+                  f"{strategy_bt.turnover.mean():.0%} par rééquilibrage")
+            for _n in strategy_bt.notes:
+                print(f"     ⚠️  {_n}")
+        except Exception as e:
+            _step8_failed("Backtest", e)
+
+        # 8.3 Attribution : sélection momentum vs allocation de l'optimiseur.
+        try:
+            if strategy_bt is None:
+                raise RuntimeError("backtest indisponible (voir 8.2)")
+            print(f"  📊 Performance Attribution (sur le backtest)...")
+            _a = selection_allocation_attribution(strategy_bt)
+            print(f"     ✅ Écart vs univers : {_a['excess_total']:+.1%}/an = sélection "
+                  f"{_a['selection_effect']:+.1%} + allocation (optimiseur) {_a['allocation_effect']:+.1%}")
+            _pc = position_contributions(report_weights, report_prices)
+            _rc = risk_contributions(report_weights, report_prices)
+            for _, _mv in large_daily_moves(report_weights, report_prices).iterrows():
+                print(f"     ⚠️  {_mv['symbol']} : {_mv['return']:+.0%} le {_mv['date']:%d/%m/%Y} (poids "
+                      f"{_mv['weight']:.1%}). L'optimiseur exclut les jours > 100 % (filtre anti-erreur "
+                      f"de la validation) : si le mouvement est réel, son risque y est sous-estimé.")
+            print(f"     • Poids d'aujourd'hui sur les 63 dernières séances (rétrospectif) : "
+                  f"{_pc['contribution'].sum():+.1%}")
+            for _sym, _row in _pc.head(3).iterrows():
+                print(f"        + {_sym}: {_row['contribution']:+.2%} (poids {_row['weight']:.1%}, "
+                      f"cours {_row['return']:+.1%}, part du risque {_rc.get(_sym, 0):.0%})")
+            for _sym, _row in _pc.tail(2).iterrows():
+                print(f"        − {_sym}: {_row['contribution']:+.2%} (poids {_row['weight']:.1%}, "
+                      f"cours {_row['return']:+.1%}, part du risque {_rc.get(_sym, 0):.0%})")
+        except Exception as e:
+            _step8_failed("Performance Attribution", e)
+
+        # 8.4 Rebalancer : rééquilibrage du jour (réel) et dérive hebdomadaire de la cible.
+        try:
+            print(f"  ⚖️  Portfolio Rebalancer...")
+            _plan = rebalance_plan_summary(held_positions, report_weights, equity,
+                                           sell_positions, planned)
+            print(f"     ✅ Aujourd'hui : {_plan['n_sells']} clôtures ({_plan['value_sold']:,.0f} $), "
+                  f"{_plan['n_buys']} achats ({_plan['value_bought']:,.0f} $), rotation "
+                  f"{_plan['turnover_pct_equity']:.0%} de l'equity, coût estimé {_plan['estimated_cost']:,.0f} $")
+            if report_prices is None:
+                raise RuntimeError("historique indisponible (voir 8.0)")
+            _cols = [c for c in report_weights.index if c in report_prices.columns]
+            _rets = report_prices[_cols].pct_change(fill_method=None).iloc[-TRADING_DAYS:].fillna(0.0)
+            _rb = PortfolioRebalancer(returns=_rets).rebalance_periodic(
+                target_weights=report_weights[_cols], freq='W-MON', transaction_cost=COST_BPS / 1e4)
+            _weekly = _rb.trades.abs().sum(axis=1)
+            _weekly = _weekly[_weekly > 0]
+            print(f"     ✅ Cible tenue 1 an, remise aux poids chaque lundi : rotation "
+                  f"{_weekly.mean():.1%} par semaine, coût ≈ {_weekly.sum() * COST_BPS / 1e4:.2%} par an")
+        except Exception as e:
+            _step8_failed("Rebalancer", e)
+
+        # 8.5 Analytics : compte réel (Alpaca) et backtest.
+        try:
+            print(f"  📈 Analytics Engine...")
+            account_eq = account_equity_series(
+                adapter.api.get_portfolio_history(period='1A', timeframe='1D'))
+            if len(account_eq) < 2:
+                raise RuntimeError("historique d'equity du compte vide")
+            analyzer = PerformanceAnalyzer()
+            _acc = analyzer.analyze_returns(portfolio_returns=account_eq.pct_change().dropna(),
+                                            benchmark_returns=None, trades=None)
+            print(f"     ✅ Compte réel ({account_eq.index[0].date()} → {account_eq.index[-1].date()}, "
+                  f"{len(account_eq)} j) : {_acc['returns']['total_return_pct']:+.2f} % au total, "
+                  f"{_acc['returns']['annualized_return_pct']:+.2f} %/an, vol "
+                  f"{_acc['risk']['volatility_annual_pct']:.1f} %, Sharpe {_acc['ratios']['sharpe_ratio']:.2f}, "
+                  f"DD max {_acc['risk']['max_drawdown_pct']:.2f} %")
+            if strategy_bt is not None:
+                _bt = analyzer.analyze_returns(portfolio_returns=strategy_bt.portfolio,
+                                               benchmark_returns=strategy_bt.benchmark, trades=None)
+                _bm = _bt.get('benchmark', {})
+                print(f"     ✅ Backtest vs univers : Sortino {_bt['ratios']['sortino_ratio']:.2f}, "
+                      f"Calmar {_bt['ratios']['calmar_ratio']:.2f}"
+                      + (f", bêta {_bm['beta']:.2f}" if 'beta' in _bm else ""))
+        except Exception as e:
+            _step8_failed("Analytics", e)
+
+        # 8.6 Tearsheet HTML du compte réel (artefact du workflow).
+        try:
+            if len(account_eq) < 2:
+                raise RuntimeError("historique d'equity du compte vide (voir 8.5)")
+            print(f"  📄 Report Generator (Tearsheet du compte réel)...")
+            os.makedirs('reports', exist_ok=True)
+            tearsheet_path = generate_tearsheet(
+                portfolio_values=account_eq.tolist(),
+                returns=account_eq.pct_change().dropna().tolist(),
+                metrics=None,
+                output_path=f'reports/tearsheet_compte_{datetime.now().strftime("%Y%m%d")}.html',
+            )
+            print(f"     ✅ Tearsheet : {tearsheet_path}")
+        except Exception as e:
+            _step8_failed("Report", e)
+
+        if report_failures:
+            print(f"  ❌ Étape 8 en échec : {', '.join(report_failures)}")
+        else:
+            print(f"  ✅ Étape 8 complète")
 
         adapter.disconnect()
         if report_failures:

@@ -8,6 +8,8 @@ vivent ici sous forme de fonctions pures (sans I/O broker) pour être testées :
 - ``scoring``         : fusion du score professionnel et du signal multi-sources.
 - ``allocation``      : nombre de positions visé, sélection des candidats, budget.
 - ``optimal_portfolio``: portefeuille cible optimal, nombre de lignes adaptatif (H6).
+- ``universe``        : univers de validation (actions US Alpaca, hors ETF / fonds).
+- ``report``          : étape 8, rapport sur la cible et le compte réel (après les ordres).
 - ``orders``          : ordres de clôture (long/short), plan d'achats, exécution via ``OrderGateway``.
 """
 

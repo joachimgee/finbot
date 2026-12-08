@@ -530,6 +530,7 @@ class AlpacaAdapter(BrokerAdapter):
             result['initial_margin'] = _optional_attr(account, 'initial_margin', float)
             result['maintenance_margin'] = _optional_attr(account, 'maintenance_margin', float)
             result['daytrade_count'] = _optional_attr(account, 'daytrade_count', int)
+            result['last_equity'] = _optional_attr(account, 'last_equity', float)
             
             logger.debug(
                 f"Account: cash=${result['cash']:.2f}, "
