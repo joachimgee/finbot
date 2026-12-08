@@ -18,6 +18,16 @@ H3 — fréquence de rééquilibrage : on retient celle au meilleur Sharpe net
 H4 — règles stop-loss / SMA : conservées si elles améliorent le rendement net
      (t apparié >= 2), OU réduisent le drawdown max d'au moins 25 % (relatif)
      sans dégrader le Sharpe net de plus de 0,1. Sinon supprimées.
+H5 — nombre de positions (ajouté en déc. 2026, fixé avant exécution) :
+     N ∈ {15, 30, 60, 100, 150}, momentum seul, équipondéré, rééquilibrage
+     hebdomadaire (config. retenue après H1-H4), 10 pb. On retient le N au
+     meilleur Sharpe net sur la période complète ; si un N plus grand a un
+     Sharpe à moins de 0,05 du meilleur, on prend le plus grand (même
+     rendement ajusté, moins de risque spécifique). Le résultat est accepté
+     seulement si le N retenu reste dans les 0,10 de Sharpe du meilleur sur
+     chacune des deux sous-périodes ; sinon on garde la règle actuelle du
+     daemon et on le documente. 5 essais : écarts non significatifs à ne pas
+     sur-lire. Sensibilité à 25 pb rapportée, non décisionnelle.
 
 Protocole :
 - Univers point-in-time : chaque jour, les 500 actions US les plus liquides
@@ -339,6 +349,56 @@ def _run_h2_h4(report, sel, universe, rets, dates, bench, close, args):
 
 
 
+# --------------------------------------------------------------------------- H5
+
+H5_SIZES = (15, 30, 60, 100, 150)
+H5_TOL_FULL = 0.05
+H5_TOL_PERIOD = 0.10
+
+
+def h5_decide(sharpes_full: dict, sharpes_by_period: dict) -> dict:
+    """Règle de décision pré-enregistrée de H5 (voir docstring du module)."""
+    best_n = max(sharpes_full, key=sharpes_full.get)
+    best = sharpes_full[best_n]
+    chosen = max(n for n, s in sharpes_full.items() if s >= best - H5_TOL_FULL)
+    stable = all(
+        per[chosen] >= max(per.values()) - H5_TOL_PERIOD
+        for per in sharpes_by_period.values()
+    )
+    return {"best_n": best_n, "chosen_n": chosen, "stable_across_periods": stable,
+            "accepted": stable}
+
+
+def _run_h5(report, mom_s, universe, rets, dates, bench, args):
+    print("H5 : nombre de positions…", flush=True)
+    h5, series = {}, {}
+    for n in H5_SIZES:
+        for cbps in (args.cost_bps, 25.0):
+            res = run_portfolio(top_n_weights(mom_s, universe, n, "equal"), rets, dates, 5, cbps)
+            key = f"n={n}|cost={cbps:g}"
+            series[key] = res["ret"]
+            h5[key] = {**by_period(res["ret"], bench), "avg_turnover": float(res["turnover"].mean())}
+            f = h5[key]["full"]
+            print(f"  {key}: ret {f['ann_return']:.1%} vol {f['ann_vol']:.1%} Sharpe {f['sharpe']:.2f} "
+                  f"DD {f['max_dd']:.1%} excès {f['excess_ann']:+.1%} t={f['excess_t']:+.2f}", flush=True)
+    base = f"{args.cost_bps:g}"
+    full = {n: h5[f"n={n}|cost={base}"]["full"]["sharpe"] for n in H5_SIZES}
+    periods = {f"{a[:7]}..{b[:7]}": {n: h5[f"n={n}|cost={base}"][f"{a[:7]}..{b[:7]}"]["sharpe"]
+                                     for n in H5_SIZES} for a, b in SPLITS}
+    decision = h5_decide(full, periods)
+    ref = series[f"n=30|cost={base}"]
+    paired = {}
+    for n in H5_SIZES:
+        if n == 30:
+            continue
+        d = (series[f"n={n}|cost={base}"] - ref).dropna()
+        paired[f"n={n}_minus_n=30"] = {"diff_ann": float(d.mean() * ANN), "paired_t": nw_tstat(d)}
+    h5["paired_vs_30"] = paired
+    h5["decision"] = decision
+    print(f"  décision : {decision}", flush=True)
+    report["H5_position_count"] = h5
+
+
 # --------------------------------------------------------------------------- main
 
 def main():
@@ -351,6 +411,7 @@ def main():
     ap.add_argument("--signal", choices=["fused", "momentum"], default="fused",
                     help="Signal de sélection pour H2/H4")
     ap.add_argument("--only-h2h4", action="store_true", help="Ne lancer que H2 et H4")
+    ap.add_argument("--only-h5", action="store_true", help="Ne lancer que H5")
     args = ap.parse_args()
 
     close, volume, rets = load_panel(Path(args.panel))
@@ -366,6 +427,12 @@ def main():
         "panel_shape": list(close.shape), "eval_start": EVAL_START, "universe": args.universe,
         "cost_bps": args.cost_bps, "n_positions": args.n_positions, "nw_lags": NW_LAGS,
     }}
+
+    if args.only_h5:
+        _run_h5(report, mom_s, universe, rets, dates, bench, args)
+        Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False, default=float))
+        print(f"Rapport -> {args.out}", flush=True)
+        return
 
     sel = fused if args.signal == "fused" else mom_s
     report["meta"]["h2h4_signal"] = args.signal
