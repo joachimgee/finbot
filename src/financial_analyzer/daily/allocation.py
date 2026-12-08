@@ -2,61 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Mapping, Tuple
+from typing import Dict, Iterable, List, Mapping
 
 import numpy as np
 import pandas as pd
 
-BASE_TARGET = {"low": 40, "medium": 30, "medium-high": 25, "high": 20}
-MIN_POSITIONS = 15
-MAX_POSITIONS = 60
+#: Nombre de positions visé : validé par H5 (docs/research/VALIDATION_2026-12.md).
+#: Remplace l'ancienne heuristique 15-60 (score de risque x equity x confiance),
+#: qui n'avait jamais été testée.
+TARGET_POSITIONS = 15
 #: Part de l'equity laissée en cash (frais, glissement, arrondis).
 DEFAULT_CASH_RESERVE = 0.02
 
 
-def _risk_factor(risk_score: float) -> float:
-    if risk_score < 40:
-        return 1.5
-    if risk_score < 60:
-        return 1.2
-    if risk_score < 75:
-        return 1.0
-    return 0.7
-
-
-def _equity_factor(equity: float) -> float:
-    if equity < 1000:
-        return 0.5
-    if equity < 5000:
-        return 0.8
-    if equity < 10000:
-        return 1.0
-    return 1.2
-
-
-def _confidence_factor(avg_confidence: float) -> float:
-    if avg_confidence > 0.4:
-        return 1.3
-    if avg_confidence > 0.3:
-        return 1.0
-    return 0.8
-
-
-def target_position_count(
-    risk_score: float,
-    equity: float,
-    avg_confidence: float,
-    risk_level: str = "medium",
-) -> Tuple[int, Dict[str, float]]:
-    """Nombre total de positions visé (borné à [15, 60]) et facteurs utilisés."""
-    factors = {
-        "risk_factor": _risk_factor(risk_score),
-        "equity_factor": _equity_factor(equity),
-        "confidence_factor": _confidence_factor(avg_confidence),
-    }
-    base = BASE_TARGET.get(risk_level, 30)
-    raw = int(base * factors["risk_factor"] * factors["equity_factor"] * factors["confidence_factor"])
-    return max(MIN_POSITIONS, min(MAX_POSITIONS, raw)), factors
+def target_position_count() -> int:
+    """Nombre total de positions visé par le daemon (règle H5)."""
+    return TARGET_POSITIONS
 
 
 #: Univers de validation : les N actions les plus liquides (volume en dollars).

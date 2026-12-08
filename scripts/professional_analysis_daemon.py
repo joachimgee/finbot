@@ -815,11 +815,7 @@ Configuration :
         account = adapter.get_account()
         equity = float(account.get('equity', 0))
         cash = float(account.get('cash', 0))
-        avg_confidence = eligible_df.nlargest(50, 'composite_score')['confidence'].mean()
-        optimal_total_positions, factors = target_position_count(
-            risk_score=risk_score, equity=equity,
-            avg_confidence=avg_confidence, risk_level=risk_level,
-        )
+        optimal_total_positions = target_position_count()  # 15, validé H5
         target_syms = select_target(eligible_df, optimal_total_positions)
 
         # ÉTAPE 2: Rotation (règle validée, H4) : on vend ce qui est sorti de la
@@ -829,8 +825,7 @@ Configuration :
             held_positions, target_syms, set(eligible_df['symbol']),
         )
         counts = count_decisions(portfolio_decisions)
-        print(f"    • Cible: {len(target_syms)} positions (risk_factor={factors['risk_factor']:.1f}, "
-              f"equity_factor={factors['equity_factor']:.1f}, conf_factor={factors['confidence_factor']:.1f})")
+        print(f"    • Cible: {len(target_syms)} positions (règle validée H5 : {optimal_total_positions})")
         print(f"    • Positions détenues: {len(held_positions)} — 🔴 SELL {counts['SELL']} / 🟡 HOLD {counts['HOLD']}")
 
         sell_positions = [sym for sym, dec in portfolio_decisions.items() if dec['decision'] == 'SELL']

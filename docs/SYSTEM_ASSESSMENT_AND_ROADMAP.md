@@ -221,9 +221,9 @@ critères pré-enregistrés).
   On reste en équipondération par défaut.
 - [x] **Stop-loss / SMA** : -10,9 %/an (t = -2,25), sans réduire le drawdown.
   Les règles sont remplacées par la rotation (on vend ce qui sort de la cible).
-- [ ] **Taille du portefeuille** : avec 30 lignes, volatilité 42 % et drawdown
-  -58 % ; avec environ 100 lignes, 29,5 % et -40 %. La règle actuelle (15 à 60
-  lignes) n'est pas validée et reste à tester (pré-enregistrer).
+- [x] **Taille du portefeuille** (H5, critère fixé à l'avance) : 15 positions
+  fixes (Sharpe 0,78 contre 0,67 à 0,70 pour les autres tailles). L'écart est
+  faible (t = 2,2) et vient surtout de 2017-2021. Volatilité de 49 %.
 - [ ] **Edge long-only non démontré** : le quintile momentum fait +5,8 %/an
   contre l'équipondération de l'univers, mais avec t = 1,2. Il faudrait une
   jambe short ou un horizon plus long pour conclure.

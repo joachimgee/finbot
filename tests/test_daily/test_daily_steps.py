@@ -65,13 +65,9 @@ def test_merge_fused_score_explicit_blend():
 
 # --- allocation --------------------------------------------------------------
 
-def test_target_position_count_bounds_and_factors():
-    n, f = target_position_count(risk_score=50, equity=97_000, avg_confidence=0.35, risk_level="medium-high")
-    assert n == int(25 * 1.2 * 1.2 * 1.0)
-    assert f == {"risk_factor": 1.2, "equity_factor": 1.2, "confidence_factor": 1.0}
-    assert target_position_count(90, 500, 0.1, "high")[0] == 15
-    assert target_position_count(10, 1e6, 0.9, "low")[0] == 60
-
+def test_target_position_count_is_validated_constant():
+    # H5 (VALIDATION_2026-12.md) : 15 positions, plus d'heuristique non testée.
+    assert target_position_count() == 15
 
 def test_rank_candidates_excludes_held_and_ignores_confidence():
     df = pd.DataFrame({
