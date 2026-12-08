@@ -89,7 +89,7 @@ atteint (-27 %, Sharpe -0,05), mais ce n'est pas la configuration retenue.
 → Les stops sont remplacés par la règle de la stratégie testée : la
 **rotation** (on vend ce qui sort de la sélection cible).
 
-### H5 — Nombre de positions → **15** (critère fixé avant l'exécution)
+### H5 — Nombre de positions fixe → 15 (critère fixé avant l'exécution ; **remplacé par H6**, 15 lignes reste le repli)
 
 Test ajouté après la première étude, avec un critère enregistré dans le
 script et commité **avant** de lancer le calcul (commit `66edceb`).
@@ -138,6 +138,60 @@ jamais été testée et est supprimée.
   Sharpe, 100 à 150 lignes donnent le même Sharpe avec un drawdown de -34 à
   -40 %. Ce choix relève de la tolérance au risque, pas de la statistique.
 
+### H6 — Nombre de positions **adaptatif** → **portefeuille optimal** (critère fixé avant l'exécution)
+
+H5 comparait des tailles fixes, et l'écart retenu était fragile. H6 teste une
+autre approche : choisir le nombre de lignes **à chaque analyse**, uniquement
+avec l'information disponible ce jour-là. Le critère a été commité avant le
+calcul (commit `6a5233d`, `scripts/research/adaptive_position_count.py`).
+Évaluation 2018-01 → 2026-11, momentum, rééquilibrage hebdomadaire, 10 pb.
+Résultats bruts : `validation_2026-12_h6_adaptive.json`.
+
+**Règles testées** :
+- **R1, walk-forward** : à chaque rééquilibrage, on prend la taille fixe
+  (de 10 à 150) qui a eu le meilleur Sharpe net sur les 3 dernières années.
+- **R2, portefeuille optimal** (Grinold-Kahn) : rendement attendu
+  ∝ volatilité × z-score du momentum, covariance Ledoit-Wolf, portefeuille
+  long-only au Sharpe ex-ante maximal, poids max 10 %. Le nombre de lignes
+  découle de l'optimisation.
+
+| Règle | Rendement / an | Vol. | Sharpe | Drawdown max | Sharpe 2018-21 | Sharpe 2021-26 | Lignes (moy., min-max) |
+|---|---|---|---|---|---|---|---|
+| 15 fixes (H5) | 36,1 % | 50,4 % | 0,72 | -64,4 % | 1,06 | 0,52 | 15 |
+| 30 fixes | 29,4 % | 43,5 % | 0,67 | -56,7 % | 0,88 | 0,55 | 30 |
+| R1 walk-forward 3 ans | 28,5 % | 44,2 % | 0,64 | -64,4 % | 1,07 | 0,40 | 62 (15-150) |
+| **R2 optimal, plafond 10 %** | 26,2 % | **29,8 %** | **0,88** | **-34,6 %** | 1,09 | **0,71** | **18 (12-31)** |
+| *R2, plafond 5 % (sensibilité)* | 22,3 % | 25,3 % | 0,88 | -33,0 % | 1,02 | 0,78 | 27 (21-37) |
+| *R2, plafond 20 % (sensibilité)* | 29,9 % | 38,7 % | 0,77 | -45,6 % | 1,15 | 0,47 | 13 (6-25) |
+| *R1, fenêtre 1 an / 5 ans* | 26,3 / 34,7 % | 44 / 48 % | 0,59 / 0,73 | -68 / -64 % | | | |
+| Référence (univers équipondéré) | | | 0,64 | | 0,82 | 0,49 | 500 |
+
+**Décision selon la règle fixée à l'avance** :
+- R1 échoue sur les deux critères. Choisir la taille d'après le passé récent
+  revient à courir après la performance, et ça fait **moins bien** qu'une
+  taille fixe.
+- R2 passe les deux critères, donc **R2 est adoptée** : c'est le nouveau mode
+  par défaut du daemon (`--allocation optimal`).
+
+**Ce qui est solide et ce qui ne l'est pas** :
+- **Solide : la baisse du risque.** Volatilité 30 % au lieu de 50 %, perte
+  maximale -35 % au lieu de -64 %, et cela sur les deux sous-périodes. C'est
+  l'effet attendu d'une optimisation qui tient compte des corrélations : elle
+  évite d'empiler des titres qui bougent ensemble.
+- **Pas démontré : un meilleur rendement ajusté du risque.** L'écart de
+  Sharpe contre 15 lignes fixes est de +0,16, avec un intervalle de confiance
+  à 95 % de [-0,23 ; +0,52] (bootstrap par blocs de 21 jours, 2 000 tirages).
+  En rendement brut, R2 fait moins que 15 lignes fixes (26 % contre 36 %/an)
+  parce qu'il prend beaucoup moins de risque.
+- **Le nombre de lignes s'adapte, mais modérément** : en général de 16 à 20
+  (quartiles), jusqu'à 12 ou 31. Il varie avec la dispersion des signaux et
+  les corrélations du jour. Au 30/11/2026, il donne 20 lignes sur des secteurs
+  variés (santé, énergie, assurance, tabac, tech…).
+- **Le plafond de 10 % reste un paramètre choisi.** À 5 %, le Sharpe est le
+  même avec un peu moins de risque ; à 20 %, c'est moins bon et plus risqué.
+  Le résultat ne repose donc pas sur un réglage fin, mais un plafond plus bas
+  serait aussi défendable.
+
 ## Ce qui change dans le code
 
 - `SignalFusionEngine.DEFAULT_WEIGHTS = {'momentum_12_1': 1.0}`. Les sources
@@ -153,8 +207,13 @@ jamais été testée et est supprimée.
   toujours clôturé (le daemon est long-only). Une position non évaluée est
   conservée.
 - Workflow GitHub : rééquilibrage hebdomadaire (lundi).
-- `daily.allocation.TARGET_POSITIONS = 15` (H5), à la place de l'heuristique
-  15 à 60.
+- `daily.optimal_portfolio.optimal_target_weights` (H6) : portefeuille cible
+  optimal, nombre de lignes adaptatif, mode par défaut du daemon
+  (`--allocation optimal`). Les lignes conservées sont complétées jusqu'à leur
+  poids cible, et les achats sont ramenés au cash disponible. Les lignes
+  surpondérées ne sont pas allégées (écart avec la simulation).
+- Repli si l'optimisation n'a pas assez de données : 15 lignes équipondérées
+  (`TARGET_POSITIONS`, H5), à la place de l'heuristique 15 à 60.
 
 ## Conclusion honnête
 
@@ -169,10 +228,12 @@ jamais été testée et est supprimée.
    pour atteindre t = 3. L'avantage, s'il existe, n'est **pas démontrable**
    sur 10 ans en long-only. Le daemon se comporte surtout comme un
    portefeuille d'actions liquides plus volatil que le marché.
-3. **Le nombre de positions joue surtout sur le risque** (H5) : le Sharpe
-   bouge peu entre 15 et 150 lignes, mais la volatilité passe de 49 % à
-   25 %. La règle fixée à l'avance retient 15 positions, au Sharpe le plus
-   élevé, mais l'écart reste faible (t ≈ 2,2) et concentré sur 2017-2021.
+3. **Le nombre de positions joue surtout sur le risque** (H5, H6) : en
+   tailles fixes, le Sharpe bouge peu et c'est la volatilité qui change. Le
+   portefeuille optimal (H6) adapte le nombre de lignes à chaque analyse
+   (12 à 31) et **divise le risque presque par deux** (perte maximale -35 %
+   au lieu de -64 %) pour un Sharpe au moins égal. Le gain de Sharpe, lui,
+   n'est pas significatif.
 
 ## Limites
 
@@ -188,7 +249,7 @@ jamais été testée et est supprimée.
 - La rotation quotidienne de l'ancien daemon est approchée par un
   rééquilibrage périodique.
 - Plusieurs configurations ont été comparées (4 fréquences, 2 signaux pour
-  H2/H4, 5 tailles de portefeuille) : les comparaisons non significatives ne
-  doivent pas être sur-lues.
-- H5 a été testé sur les mêmes données que H1 à H4. Seul le critère a été
+  H2/H4, 5 tailles de portefeuille, 2 règles adaptatives et leurs variantes) :
+  les comparaisons non significatives ne doivent pas être sur-lues.
+- H5 et H6 ont été testés sur les mêmes données que H1 à H4. Seul le critère a été
   fixé à l'avance : ce n'est pas un échantillon hors-échantillon neuf.

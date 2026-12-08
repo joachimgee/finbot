@@ -84,7 +84,7 @@ def run_professional_analysis(
     sectors: str = 'all',
     weighting: str = 'ic-weighted',
     output: str = None,
-    allocation: str = 'equal',
+    allocation: str = 'optimal',
     dry_run: bool = False,
 ) -> bool:
     """
@@ -103,7 +103,9 @@ def run_professional_analysis(
         target_position_count, rank_candidates, buy_budget, max_position_value,
         liquid_symbols, select_target,
         plan_buy_orders, submit_planned_orders, close_order_for_position,
+        fit_orders_to_budget, optimal_target_weights,
     )
+    from financial_analyzer.daily.allocation import DEFAULT_CASH_RESERVE
     from financial_analyzer.portfolio.signal_allocation import allocate, score_to_signal
     from financedatabase import Equities
     import pandas as pd
@@ -815,8 +817,21 @@ Configuration :
         account = adapter.get_account()
         equity = float(account.get('equity', 0))
         cash = float(account.get('cash', 0))
-        optimal_total_positions = target_position_count()  # 15, validé H5
-        target_syms = select_target(eligible_df, optimal_total_positions)
+        # Mode « optimal » (validé H6) : portefeuille au Sharpe ex-ante maximal,
+        # le nombre de lignes s'adapte à chaque analyse. Repli : 15 lignes
+        # équipondérées (H5) si l'optimisation n'a pas assez de données.
+        opt_weights = pd.Series(dtype=float)
+        if allocation == 'optimal':
+            elig_syms = [s for s in eligible_df['symbol'].unique() if s in prices.columns]
+            opt_weights = optimal_target_weights(prices[elig_syms])
+            if opt_weights.empty:
+                print("    ⚠️  Optimisation impossible : repli sur 15 lignes équipondérées")
+        if not opt_weights.empty:
+            target_syms = list(opt_weights.index)
+            optimal_total_positions = len(target_syms)
+        else:
+            optimal_total_positions = target_position_count()  # 15, validé H5
+            target_syms = select_target(eligible_df, optimal_total_positions)
 
         # ÉTAPE 2: Rotation (règle validée, H4) : on vend ce qui est sorti de la
         # cible et les shorts hérités ; on garde le reste. Plus de stop-loss/SMA.
@@ -825,7 +840,8 @@ Configuration :
             held_positions, target_syms, set(eligible_df['symbol']),
         )
         counts = count_decisions(portfolio_decisions)
-        print(f"    • Cible: {len(target_syms)} positions (règle validée H5 : {optimal_total_positions})")
+        _rule = "portefeuille optimal H6" if not opt_weights.empty else "repli H5"
+        print(f"    • Cible: {len(target_syms)} positions ({_rule})")
         print(f"    • Positions détenues: {len(held_positions)} — 🔴 SELL {counts['SELL']} / 🟡 HOLD {counts['HOLD']}")
 
         sell_positions = [sym for sym, dec in portfolio_decisions.items() if dec['decision'] == 'SELL']
@@ -866,7 +882,14 @@ Configuration :
         if allocation == 'equal':
             # Équipondération historique : tout candidat retenu reçoit un poids.
             candidate_signals = {sym: max(sig, 1e-6) for sym, sig in candidate_signals.items()}
-        weights = allocate(candidate_signals, prices=prices, method=allocation)
+        if not opt_weights.empty:
+            # Poids cibles sur toute la cible (y compris les lignes conservées,
+            # complétées si sous-pondérées) ; les achats sont ensuite ramenés
+            # au cash disponible. Les lignes surpondérées ne sont pas allégées.
+            weights = opt_weights.to_dict()
+        else:
+            weights = allocate(candidate_signals, prices=prices,
+                               method='equal' if allocation == 'optimal' else allocation)
         print(f"    • Allocation: {allocation} — budget ${budget:,.2f} sur {len(weights)} positions")
 
         last_prices = {}
@@ -881,9 +904,15 @@ Configuration :
             p['symbol']: float(p['qty']) for p in positions_now if p['symbol'] in weights
         }
         print(f"    • Exposition brute: ${gross_exposure:,.2f} — plafond par ligne: ${position_cap:,.2f}")
-        planned = plan_buy_orders(
-            weights, budget, last_prices, current_qty, max_position_value=position_cap,
-        )
+        if not opt_weights.empty:
+            invest = equity * (1 - DEFAULT_CASH_RESERVE)
+            planned = fit_orders_to_budget(
+                plan_buy_orders(weights, invest, last_prices, current_qty), budget,
+            )
+        else:
+            planned = plan_buy_orders(
+                weights, budget, last_prices, current_qty, max_position_value=position_cap,
+            )
 
         print(f"\n  🟢 SOUMISSION ORDRES BUY ({len(planned)} ordres){' [DRY-RUN]' if dry_run else ''}...")
         orders_submitted, orders_failed = submit_planned_orders(gateway, planned, dry_run=dry_run)
@@ -959,10 +988,11 @@ def main():
                         help='Régions: "global", "us", "eu", "asia", "americas", ou CSV')
     parser.add_argument('--schedule-time', type=str, default='09:35',
                         help='Heure exécution quotidienne (HH:MM)')
-    parser.add_argument('--allocation', type=str, default='equal',
-                        choices=['equal', 'black_litterman'],
-                        help="Poids des nouvelles positions (défaut: equal). "
-                             "black_litterman = signaux -> vues BL (non validé OOS)")
+    parser.add_argument('--allocation', type=str, default='optimal',
+                        choices=['optimal', 'equal', 'black_litterman'],
+                        help="optimal (défaut, validé H6) = Sharpe ex-ante max, nombre "
+                             "de lignes adaptatif ; equal = 15 lignes égales (H5) ; "
+                             "black_litterman = non retenu (H2)")
     parser.add_argument('--dry-run', action='store_true',
                         help="Run complet (garde, risque, audit) SANS soumettre d'ordre")
     parser.add_argument('--once', action='store_true',

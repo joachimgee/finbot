@@ -87,6 +87,24 @@ def plan_buy_orders(
     return orders
 
 
+def fit_orders_to_budget(orders: List[PlannedOrder], budget: float) -> List[PlannedOrder]:
+    """Réduit proportionnellement les achats pour que leur coût tienne dans ``budget``.
+
+    Les quantités sont arrondies à l'entier inférieur ; un ordre ramené à 0
+    est retiré. Sans dépassement, les ordres sont rendus tels quels.
+    """
+    cost = sum(o.qty * o.price for o in orders)
+    if cost <= budget or cost <= 0:
+        return list(orders)
+    scale = max(budget, 0.0) / cost
+    fitted = []
+    for o in orders:
+        qty = int(o.qty * scale)
+        if qty > 0:
+            fitted.append(PlannedOrder(o.symbol, qty, o.side, o.price))
+    return fitted
+
+
 def submit_planned_orders(
     gateway, orders: List[PlannedOrder], dry_run: bool = False
 ) -> Tuple[int, int]:

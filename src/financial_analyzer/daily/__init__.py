@@ -7,6 +7,7 @@ vivent ici sous forme de fonctions pures (sans I/O broker) pour être testées :
 - ``position_review`` : décision SELL / HOLD / BUY_MORE sur les positions détenues.
 - ``scoring``         : fusion du score professionnel et du signal multi-sources.
 - ``allocation``      : nombre de positions visé, sélection des candidats, budget.
+- ``optimal_portfolio``: portefeuille cible optimal, nombre de lignes adaptatif (H6).
 - ``orders``          : ordres de clôture (long/short), plan d'achats, exécution via ``OrderGateway``.
 """
 
@@ -29,8 +30,10 @@ from financial_analyzer.daily.orders import (
     PlannedOrder,
     close_order_for_position,
     plan_buy_orders,
+    fit_orders_to_budget,
     submit_planned_orders,
 )
+from financial_analyzer.daily.optimal_portfolio import optimal_target_weights
 
 __all__ = [
     "is_short",
@@ -47,5 +50,7 @@ __all__ = [
     "PlannedOrder",
     "close_order_for_position",
     "plan_buy_orders",
+    "fit_orders_to_budget",
     "submit_planned_orders",
+    "optimal_target_weights",
 ]
