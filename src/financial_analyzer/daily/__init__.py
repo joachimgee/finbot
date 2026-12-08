@@ -10,6 +10,7 @@ vivent ici sous forme de fonctions pures (sans I/O broker) pour être testées :
 - ``optimal_portfolio``: portefeuille cible optimal, nombre de lignes adaptatif (H6).
 - ``universe``        : univers de validation (actions US Alpaca, hors ETF / fonds).
 - ``report``          : étape 8, rapport sur la cible et le compte réel (après les ordres).
+- ``market_session``  : fenêtre de rééquilibrage (marché ouvert, lundi ou mardi si lundi férié).
 - ``orders``          : ordres de clôture (long/short), plan d'achats, exécution via ``OrderGateway``.
 """
 
@@ -36,6 +37,11 @@ from financial_analyzer.daily.orders import (
     submit_planned_orders,
 )
 from financial_analyzer.daily.optimal_portfolio import optimal_target_weights
+from financial_analyzer.daily.market_session import (
+    RebalanceDecision,
+    rebalance_decision,
+    check_rebalance_window,
+)
 
 __all__ = [
     "is_short",
@@ -55,4 +61,7 @@ __all__ = [
     "fit_orders_to_budget",
     "submit_planned_orders",
     "optimal_target_weights",
+    "RebalanceDecision",
+    "rebalance_decision",
+    "check_rebalance_window",
 ]
